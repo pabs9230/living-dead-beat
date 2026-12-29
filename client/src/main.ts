@@ -284,8 +284,7 @@ function showGame(playerId: string, client: GameClient, initialState: GameState)
 
   resizeCanvasToFit();
 
-  const scenarioName = 'Graves of Nihilia';
-  const renderer = new GameRenderer(canvas, playerId, scenarioName);
+  const renderer = new GameRenderer(canvas, playerId);
   renderer.syncCanvasMetrics();
   renderer.updateState(initialState);
   const minimapCtx = minimapEnabled ? (minimapCanvas?.getContext('2d') ?? null) : null;

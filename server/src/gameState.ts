@@ -4,13 +4,8 @@ import {
   ActiveStatus,
   CreepDesign,
   Enemy,
-  EnemyTier,
-  EnemyType,
   GameState,
   HealPack,
-  MapId,
-  Obstacle,
-  ObstacleType,
   Player,
   PlayerAction,
   SessionStateMeta,
@@ -25,12 +20,11 @@ import { CREEP_KITS, createEmptyCooldowns } from '../../shared/src/combat';
 import {
   OverlapsObstacle,
   PLAYER_COLLISION_HALF_WIDTH as PLAYER_HALF_W,
-  SERVER_OBSTACLE_HALF_HEIGHTS as OBSTACLE_HALF_H,
-  SERVER_OBSTACLE_HALF_WIDTHS as OBSTACLE_HALF_W,
   ResolveMove,
   getMoveDistanceForElapsed,
 } from '../../shared/src/world';
 import { ENHANCEMENTS, Enhancement, EnhancementId, GetStartingHiddenAbility, HIDDEN_ABILITIES } from '../../shared/src/ascension';
+import { EnemyAttack, GetEnemyProfile } from '../../shared/src/scenarios';
 import { CREEP_STATS } from '../../shared/src/creeps';
 import {
   CombatApi, CombatTarget, DamageSource, FindStatus, GetAngle, IsAlive, IsEnemy, PlayerMemory, Point, ResolvedCast,
@@ -39,6 +33,8 @@ import { ENHANCEMENT_STRATEGIES, EnhancementStrategy, TuneKey } from './ascensio
 import { HIDDEN_STRATEGIES } from './ascension/hidden_strategies';
 import { HiddenCast } from './ascension/HiddenCast';
 import { BuildOffer, GetMaxHiddenTier } from './ascension/offers';
+import { GetObstacleHalfExtents, GetRandomPoint, IsPlaceable } from './scenarios/placement';
+import { ScenarioManager } from './scenarios/ScenarioManager';
 import { recordCyclesForPlayers, readRankingTop } from './ranking';
 
 const ACTION_COOLDOWN_MS = 500; // 500ms cooldown on attack/dodge
@@ -48,11 +44,6 @@ const MOVEMENT_TOLERANCE_UNITS = 18;
 
 const OBSTACLE_VISIBILITY_PADDING = 56;
 
-// Obstacle placement constants
-const OBSTACLE_PLACEMENT_MARGIN = 60;
-const OBSTACLE_CENTER_CLEAR_RADIUS = 80; // keep the center start area clear
-const MAX_PLACEMENT_ATTEMPTS_MULTIPLIER = 20;
-const ENEMY_SEPARATION_DISTANCE = 72;
 const ENEMY_PLAYER_SPAWN_BUFFER = 84;
 const SERVER_TICK_MS = 50;
 
@@ -87,6 +78,8 @@ const ASCENSION_CLOSE_MS = 1500;
 const MAX_CATCH_UP_PICKS = 4;
 const HIDDEN_CAST_MS = 200;
 const DECOY_RANGE = 260;
+const POOL_TICKS = 3;
+const POOL_TICK_MS = 420;
 
 type BasicAttack = { flatDamage: number; ratio: number; extraRange: number; arc: number; lifeSteal: number };
 
@@ -103,23 +96,26 @@ const BASIC_ATTACKS: Record<CreepDesign, BasicAttack> = {
 type PendingAction = { ownerId: string; triggerAtMs: number; run: () => void };
 type Decoy = Point & { expiresAtMs: number };
 
+type EnemyWindup = {
+  attack: EnemyAttack;
+  resolveAt: number;
+  telegraphId: string;
+  targetX: number;
+  targetY: number;
+  angle: number;
+  damage: number;
+};
+
 type PendingEnemyStrike = {
-  id: string;
   sourceId: string;
-  sourceType: EnemyType;
+  attack: EnemyAttack;
   triggerAtMs: number;
-  shape: 'circle' | 'line';
   originX: number;
   originY: number;
   targetX: number;
   targetY: number;
-  length?: number;
-  width?: number;
-  radius?: number;
   damage: number;
-  slowPct?: number;
-  repeatIntervalMs?: number;
-  ticksRemaining?: number;
+  ticksRemaining: number;
   telegraphId?: string;
 };
 
@@ -160,161 +156,6 @@ type BatChannelState = {
   targetX: number;
   targetY: number;
 };
-
-type EnemyArchetype = {
-  type: EnemyType;
-  tier: EnemyTier;
-  count: number;
-  speed: number;
-  maxHealth: number;
-  aggroRange: number;
-  attackRange: number;
-  damage: number;
-  attackCooldownMs: number;
-  specialCooldownMs?: number;
-  ultimateCooldownMs?: number;
-  visualScale?: number;
-};
-
-type MapDefinition = {
-  id: MapId;
-  name: string;
-  bossType: EnemyType;
-  explorationOnly?: boolean;
-};
-
-const MAPS_PER_CYCLE = 3;
-
-const MAP_POOL: MapDefinition[] = [
-  { id: 'graveyard', name: 'Graves of Nihilia', bossType: 'reaper' },
-  { id: 'crypt', name: 'Plains of Satania', bossType: 'cinderdrake' },
-  { id: 'ossuary', name: 'The Blood Temple', bossType: 'gargoyle', explorationOnly: true },
-  { id: 'cloister', name: 'Cloister of Static', bossType: 'gargoyle', explorationOnly: true },
-  { id: 'mire', name: 'Mire of Thorns', bossType: 'reaper', explorationOnly: true },
-];
-
-// Maps without enemies are skipped: a run could never leave them.
-function selectMapsForCycle(): MapDefinition[] {
-  const playableMaps = MAP_POOL.filter((map) => !map.explorationOnly);
-  if (playableMaps.length <= MAPS_PER_CYCLE) return playableMaps;
-
-  for (let i = playableMaps.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [playableMaps[i], playableMaps[j]] = [playableMaps[j], playableMaps[i]];
-  }
-  return playableMaps.slice(0, MAPS_PER_CYCLE);
-}
-
-const GRAVEYARD_ENEMY_ARCHETYPES: EnemyArchetype[] = [
-  { type: 'skeleton', tier: 'normal', count: 10, speed: 2.1, maxHealth: 85, aggroRange: 420, attackRange: 34, damage: 7, attackCooldownMs: 1680, specialCooldownMs: 5200 },
-  { type: 'ghoul', tier: 'medium', count: 7, speed: 2.6, maxHealth: 95, aggroRange: 460, attackRange: 40, damage: 9, attackCooldownMs: 1540, specialCooldownMs: 6200 },
-  { type: 'gravekeeper', tier: 'high', count: 4, speed: 1.7, maxHealth: 140, aggroRange: 500, attackRange: 48, damage: 12, attackCooldownMs: 1880, specialCooldownMs: 6800 },
-];
-
-const SATANIA_ENEMY_ARCHETYPES: EnemyArchetype[] = [
-  { type: 'skitterfang', tier: 'normal', count: 11, speed: 2.35, maxHealth: 82, aggroRange: 435, attackRange: 36, damage: 8, attackCooldownMs: 1600, specialCooldownMs: 5000 },
-  { type: 'vilehowler', tier: 'medium', count: 7, speed: 2.72, maxHealth: 108, aggroRange: 480, attackRange: 42, damage: 10, attackCooldownMs: 1500, specialCooldownMs: 5900 },
-  { type: 'thornmaw', tier: 'high', count: 4, speed: 1.9, maxHealth: 158, aggroRange: 525, attackRange: 54, damage: 13, attackCooldownMs: 1820, specialCooldownMs: 6600 },
-];
-
-// Only boss-capable enemy types live here, so use Partial to avoid forcing all EnemyType keys
-const BOSS_ARCHETYPES: Partial<Record<EnemyType, EnemyArchetype>> = {
-  gargoyle: { type: 'gargoyle', tier: 'boss', count: 1, speed: 1.85, maxHealth: 520, aggroRange: 720, attackRange: 68, damage: 22, attackCooldownMs: 2140, specialCooldownMs: 5200, ultimateCooldownMs: 9800, visualScale: 1.2 },
-  reaper: { type: 'reaper', tier: 'boss', count: 1, speed: 2.05, maxHealth: 620, aggroRange: 760, attackRange: 82, damage: 26, attackCooldownMs: 2050, specialCooldownMs: 5200, ultimateCooldownMs: 11000, visualScale: 1.35 },
-  cinderdrake: { type: 'cinderdrake', tier: 'boss', count: 1, speed: 2.1, maxHealth: 560, aggroRange: 740, attackRange: 74, damage: 24, attackCooldownMs: 2120, specialCooldownMs: 5100, ultimateCooldownMs: 9600, visualScale: 1.26 },
-};
-
-const MAP_NORMAL_ARCHETYPES: Partial<Record<MapId, EnemyArchetype[]>> = {
-  crypt: SATANIA_ENEMY_ARCHETYPES,
-};
-
-function getNormalArchetypesForMap(mapId: MapId): EnemyArchetype[] {
-  return MAP_NORMAL_ARCHETYPES[mapId] ?? GRAVEYARD_ENEMY_ARCHETYPES;
-}
-
-function isLineCasterEnemy(type: EnemyType): boolean {
-  return type === 'skeleton' || type === 'skitterfang';
-}
-
-function isBurstEnemy(type: EnemyType): boolean {
-  return type === 'ghoul' || type === 'vilehowler';
-}
-
-function isBruiserEnemy(type: EnemyType): boolean {
-  return type === 'gravekeeper' || type === 'thornmaw';
-}
-
-function isHoverBossEnemy(type: EnemyType): boolean {
-  return type === 'gargoyle' || type === 'cinderdrake';
-}
-
-function lineCasterEffectKind(type: EnemyType): 'skeleton_rib' | 'skitterfang_quill' | null {
-  if (type === 'skeleton') return 'skeleton_rib';
-  if (type === 'skitterfang') return 'skitterfang_quill';
-  return null;
-}
-
-function burstEffectKind(type: EnemyType): 'ghoul_putrid_burst' | 'vilehowler_miasma' | null {
-  if (type === 'ghoul') return 'ghoul_putrid_burst';
-  if (type === 'vilehowler') return 'vilehowler_miasma';
-  return null;
-}
-
-function bruiserEffectKind(type: EnemyType): 'gravekeeper_coffin' | 'thornmaw_gore' | null {
-  if (type === 'gravekeeper') return 'gravekeeper_coffin';
-  if (type === 'thornmaw') return 'thornmaw_gore';
-  return null;
-}
-
-type HordeScalingProfile = {
-  countMultiplier: number;
-  healthMultiplier: number;
-  damageMultiplier: number;
-  speedMultiplier: number;
-  aggroBonus: number;
-  attackRangeBonus: number;
-  cooldownMultiplier: number;
-};
-
-const HORDE_SCALING_PROFILES: Record<number, HordeScalingProfile> = {
-  1: {
-    countMultiplier: 1,
-    healthMultiplier: 1,
-    damageMultiplier: 1,
-    speedMultiplier: 1,
-    aggroBonus: 0,
-    attackRangeBonus: 0,
-    cooldownMultiplier: 1,
-  },
-  2: {
-    countMultiplier: 1.3,
-    healthMultiplier: 1.35,
-    damageMultiplier: 1.25,
-    speedMultiplier: 1.08,
-    aggroBonus: 45,
-    attackRangeBonus: 4,
-    cooldownMultiplier: 0.93,
-  },
-  3: {
-    countMultiplier: 1.65,
-    healthMultiplier: 1.8,
-    damageMultiplier: 1.6,
-    speedMultiplier: 1.16,
-    aggroBonus: 95,
-    attackRangeBonus: 8,
-    cooldownMultiplier: 0.86,
-  },
-};
-
-function getObstacleHalfExtents(obstacle: Obstacle): { rx: number; ry: number } {
-  const rx = typeof obstacle.rx === 'number' && obstacle.rx > 0
-    ? obstacle.rx
-    : (OBSTACLE_HALF_W[obstacle.type] || 12);
-  const ry = typeof obstacle.ry === 'number' && obstacle.ry > 0
-    ? obstacle.ry
-    : (OBSTACLE_HALF_H[obstacle.type] || 8);
-  return { rx, ry };
-}
 
 function distanceSq(ax: number, ay: number, bx: number, by: number): number {
   const dx = ax - bx;
@@ -372,467 +213,6 @@ function hashString(input: string): number {
   return Math.abs(hash);
 }
 
-function generateGraveyardObstacles(): Obstacle[] {
-  const obstacles: Obstacle[] = [];
-  let id = 0;
-
-  // Helper: check whether a candidate obstacle at (x,y) would intersect any already-placed obstacle.
-  // Uses simple AABB tests; lakes use their rx/ry as half-sizes. Accept an optional extraBuffer
-  // to increase separation (used for lakes).
-  const intersectsExisting = (x: number, y: number, type: Obstacle['type'], rx?: number, ry?: number, extraBuffer = 12): boolean => {
-    const buffer = extraBuffer; // extra spacing to keep obstacles visually separate
-    const candHW = (type === 'lake' && rx && rx > 0) ? rx : (OBSTACLE_HALF_W[type] || 12);
-    const candHH = (type === 'lake' && ry && ry > 0) ? ry : (OBSTACLE_HALF_H[type] || 8);
-
-    for (const o of obstacles) {
-      const { rx: otherHW, ry: otherHH } = getObstacleHalfExtents(o);
-      if (Math.abs(x - o.x) < candHW + otherHW + buffer && Math.abs(y - o.y) < candHH + otherHH + buffer) return true;
-    }
-    return false;
-  };
-
-  const spawn = (type: ObstacleType, count: number) => {
-    let placed = 0;
-    let attempts = 0;
-    while (placed < count && attempts < count * MAX_PLACEMENT_ATTEMPTS_MULTIPLIER) {
-      attempts++;
-      const x = OBSTACLE_PLACEMENT_MARGIN + Math.random() * (WORLD_WIDTH - OBSTACLE_PLACEMENT_MARGIN * 2);
-      const y = OBSTACLE_PLACEMENT_MARGIN + Math.random() * (WORLD_HEIGHT - OBSTACLE_PLACEMENT_MARGIN * 2);
-      // Avoid spawning obstacles in the center starting area
-      if (Math.abs(x - WORLD_WIDTH / 2) < OBSTACLE_CENTER_CLEAR_RADIUS &&
-          Math.abs(y - WORLD_HEIGHT / 2) < OBSTACLE_CENTER_CLEAR_RADIUS) continue;
-      // Avoid overlaps with previously placed obstacles
-      if (intersectsExisting(x, y, type)) continue;
-      obstacles.push({ id: id++, type, x: Math.round(x), y: Math.round(y) });
-      placed++;
-    }
-  };
-
-  // Add a deterministic medium lake at map center for Graves of Nihilia.
-  // Place it before random obstacles so subsequent placement avoids overlaps.
-  obstacles.push({
-    id: id++,
-    type: 'lake',
-    x: Math.round(WORLD_WIDTH / 2),
-    y: Math.round(WORLD_HEIGHT / 2),
-    rx: 96,
-    ry: 52,
-    shape: 'ellipse'
-  });
-
-  spawn('tomb', 18);
-  spawn('dead_tree', 14);
-  spawn('dry_branch', 24);
-  // Add several lakes with varied, singular forms near the moon area (center-top quarter).
-  const lakeBaseX = Math.round(WORLD_WIDTH / 2);
-  const lakeBaseY = Math.round(WORLD_HEIGHT / 4);
-  // Place three smaller lakes near the moon area so they are visible easily
-  const LAKE_COUNT = 3; // place three small lakes
-  const lakeSizes = [
-    { rx: 80, ry: 30 }, // small elongated
-    { rx: 60, ry: 60 }, // small round pond
-    { rx: 70, ry: 36 }, // small oval
-  ];
-  let lakesPlaced = 0;
-  let lakeAttempts = 0;
-  const LAKE_ATTEMPT_LIMIT = 1200;
-  while (lakesPlaced < LAKE_COUNT && lakeAttempts < LAKE_ATTEMPT_LIMIT) {
-    lakeAttempts++;
-    // keep lakes relatively close to the moon area (smaller jitter)
-    const dx = (Math.random() - 0.5) * 360;
-    const dy = (Math.random() - 0.5) * 220;
-    const x = lakeBaseX + dx;
-    const y = lakeBaseY + dy;
-    if (Math.abs(x - WORLD_WIDTH / 2) < OBSTACLE_CENTER_CLEAR_RADIUS && Math.abs(y - WORLD_HEIGHT / 2) < OBSTACLE_CENTER_CLEAR_RADIUS) continue;
-    const sz = lakeSizes[lakesPlaced % lakeSizes.length];
-    const jitterX = -12 + Math.round(Math.random() * 24);
-    const jitterY = -8 + Math.round(Math.random() * 16);
-    const rx = Math.max(30, sz.rx + jitterX);
-    const ry = Math.max(20, sz.ry + jitterY);
-    const shape = Math.random() < 0.6 ? 'ellipse' : 'irregular';
-    if (intersectsExisting(x, y, 'lake', rx, ry, 64)) continue;
-    obstacles.push({ id: id++, type: 'lake', x: Math.round(x), y: Math.round(y), rx, ry, shape });
-    lakesPlaced++;
-  }
-
-  // Add two targeted small lakes with deterministic base positions (center-south and north-east).
-  // Try jittered placement to avoid collisions; skip if suitable spot isn't found after attempts.
-  const extraLakes = [
-    { x: Math.round(WORLD_WIDTH / 2), y: Math.round(WORLD_HEIGHT * 0.85), rx: 64, ry: 28, shape: 'ellipse' },
-    { x: Math.round(WORLD_WIDTH * 0.85), y: Math.round(WORLD_HEIGHT * 0.15), rx: 56, ry: 24, shape: 'ellipse' },
-  ];
-  for (const el of extraLakes) {
-    let placed = false;
-    for (let a = 0; a < 24 && !placed; a++) {
-      const jitterX = (Math.random() - 0.5) * 80;
-      const jitterY = (Math.random() - 0.5) * 60;
-      const ex = Math.round(el.x + jitterX);
-      const ey = Math.round(el.y + jitterY);
-      if (ex < OBSTACLE_PLACEMENT_MARGIN || ex > WORLD_WIDTH - OBSTACLE_PLACEMENT_MARGIN) continue;
-      if (ey < OBSTACLE_PLACEMENT_MARGIN || ey > WORLD_HEIGHT - OBSTACLE_PLACEMENT_MARGIN) continue;
-      if (Math.abs(ex - WORLD_WIDTH / 2) < OBSTACLE_CENTER_CLEAR_RADIUS && Math.abs(ey - WORLD_HEIGHT / 2) < OBSTACLE_CENTER_CLEAR_RADIUS) continue;
-      if (intersectsExisting(ex, ey, 'lake', el.rx, el.ry, 64)) continue;
-      obstacles.push({ id: id++, type: 'lake', x: ex, y: ey, rx: el.rx, ry: el.ry, shape: el.shape });
-      placed = true;
-    }
-    if (!placed) {
-      // last-ditch: try the exact base location with a smaller buffer before giving up
-      if (!intersectsExisting(el.x, el.y, 'lake', el.rx, el.ry, 12) &&
-          el.x > OBSTACLE_PLACEMENT_MARGIN && el.x < WORLD_WIDTH - OBSTACLE_PLACEMENT_MARGIN &&
-          el.y > OBSTACLE_PLACEMENT_MARGIN && el.y < WORLD_HEIGHT - OBSTACLE_PLACEMENT_MARGIN) {
-        obstacles.push({ id: id++, type: 'lake', x: Math.round(el.x), y: Math.round(el.y), rx: el.rx, ry: el.ry, shape: el.shape });
-      }
-    }
-  }
-
-  // Surround each lake with decorative obstacles (bushes / occasional dead trees)
-  const SURROUND_BUSHES = 6;
-  const lakeObjs = obstacles.filter(o => o.type === 'lake');
-  for (const lake of lakeObjs) {
-    const { rx: lr, ry: lry } = getObstacleHalfExtents(lake);
-    const ringBase = Math.max(lr, lry) + 28;
-    for (let k = 0; k < SURROUND_BUSHES; k++) {
-      const angle = (k / SURROUND_BUSHES) * Math.PI * 2 + (Math.random() - 0.5) * 0.4;
-      const dist = ringBase + Math.round(Math.random() * 36);
-      const px = lake.x + Math.cos(angle) * dist;
-      const py = lake.y + Math.sin(angle) * dist;
-      if (px < OBSTACLE_PLACEMENT_MARGIN || px > WORLD_WIDTH - OBSTACLE_PLACEMENT_MARGIN) continue;
-      if (py < OBSTACLE_PLACEMENT_MARGIN || py > WORLD_HEIGHT - OBSTACLE_PLACEMENT_MARGIN) continue;
-      if (Math.abs(px - WORLD_WIDTH / 2) < OBSTACLE_CENTER_CLEAR_RADIUS && Math.abs(py - WORLD_HEIGHT / 2) < OBSTACLE_CENTER_CLEAR_RADIUS) continue;
-      const placeType = Math.random() < 0.18 ? 'dead_tree' : 'bush';
-      if (intersectsExisting(px, py, placeType)) continue;
-      obstacles.push({ id: id++, type: placeType as ObstacleType, x: Math.round(px), y: Math.round(py) });
-    }
-  }
-
-  // Add several purple bushes as decorative obstacles
-  const BUSH_COUNT = 28;
-  let bushPlaced = 0;
-  let bushAttempts = 0;
-  while (bushPlaced < BUSH_COUNT && bushAttempts < BUSH_COUNT * 40) {
-    bushAttempts++;
-    const x = OBSTACLE_PLACEMENT_MARGIN + Math.random() * (WORLD_WIDTH - OBSTACLE_PLACEMENT_MARGIN * 2);
-    const y = OBSTACLE_PLACEMENT_MARGIN + Math.random() * (WORLD_HEIGHT - OBSTACLE_PLACEMENT_MARGIN * 2);
-    // Avoid center start area
-    if (Math.abs(x - WORLD_WIDTH / 2) < OBSTACLE_CENTER_CLEAR_RADIUS && Math.abs(y - WORLD_HEIGHT / 2) < OBSTACLE_CENTER_CLEAR_RADIUS) continue;
-    // avoid placing directly overlapping any existing obstacle (including lakes)
-    if (intersectsExisting(x, y, 'bush')) continue;
-    obstacles.push({ id: id++, type: 'bush', x: Math.round(x), y: Math.round(y) });
-    bushPlaced++;
-  }
-
-  return obstacles;
-}
-
-function generateCloisterObstacles(): Obstacle[] {
-  const obstacles: Obstacle[] = [];
-  let id = 0;
-  const add = (type: Obstacle['type'], x: number, y: number, extra: Partial<Obstacle> = {}) => {
-    obstacles.push({ id: id++, type, x: Math.round(x), y: Math.round(y), ...extra });
-  };
-
-  const topY = 420;
-  const bottomY = WORLD_HEIGHT - 420;
-  const leftX = 520;
-  const rightX = WORLD_WIDTH - 520;
-  const topBottomXs = [620, 840, 1060, 1280, 1920, 2140, 2360, 2580];
-  const sideYs = [560, 790, 1020, 1380, 1610, 1840];
-
-  for (const x of topBottomXs) {
-    add('tomb', x, topY);
-    add('tomb', x, bottomY);
-  }
-  for (const y of sideYs) {
-    add('tomb', leftX, y);
-    add('tomb', rightX, y);
-  }
-
-  add('dead_tree', 430, 330);
-  add('dead_tree', WORLD_WIDTH - 430, 330);
-  add('dead_tree', 430, WORLD_HEIGHT - 330);
-  add('dead_tree', WORLD_WIDTH - 430, WORLD_HEIGHT - 330);
-
-  add('dead_tree', 980, 820);
-  add('dead_tree', WORLD_WIDTH - 980, 820);
-  add('dead_tree', 980, WORLD_HEIGHT - 820);
-  add('dead_tree', WORLD_WIDTH - 980, WORLD_HEIGHT - 820);
-
-  const cloisterBushes = [
-    [720, 330], [WORLD_WIDTH - 720, 330], [720, WORLD_HEIGHT - 330], [WORLD_WIDTH - 720, WORLD_HEIGHT - 330],
-    [1180, 660], [WORLD_WIDTH - 1180, 660], [1180, WORLD_HEIGHT - 660], [WORLD_WIDTH - 1180, WORLD_HEIGHT - 660],
-  ];
-  for (const [x, y] of cloisterBushes) add('bush', x, y);
-
-  const aisleBranches = [
-    [WORLD_WIDTH / 2, 440],
-    [WORLD_WIDTH / 2, WORLD_HEIGHT - 440],
-    [760, WORLD_HEIGHT / 2],
-    [WORLD_WIDTH - 760, WORLD_HEIGHT / 2],
-    [WORLD_WIDTH / 2 - 180, WORLD_HEIGHT / 2 - 320],
-    [WORLD_WIDTH / 2 + 180, WORLD_HEIGHT / 2 + 320],
-  ];
-  for (const [x, y] of aisleBranches) add('dry_branch', x, y);
-
-  return obstacles;
-}
-
-function generateSataniaObstacles(): Obstacle[] {
-  const obstacles: Obstacle[] = [];
-  let id = 0;
-  const add = (type: Obstacle['type'], x: number, y: number, extra: Partial<Obstacle> = {}) => {
-    obstacles.push({ id: id++, type, x: Math.round(x), y: Math.round(y), ...extra });
-  };
-
-  const mutantTrees = [
-    [360, 760], [420, 1620], [920, 2240],
-    [1540, 430], [2080, 1970], [2680, 690],
-    [WORLD_WIDTH - 360, 1160], [WORLD_WIDTH - 420, 2050],
-  ];
-  for (const [x, y] of mutantTrees) add('mutant_tree', x, y);
-
-  const planters = [
-    [560, 360], [640, 320], [720, 380],
-    [1200, 620], [1290, 590], [1380, 650],
-    [2040, 520], [2140, 550], [2240, 510],
-    [2600, 860], [2700, 820], [2800, 890],
-    [820, 1280], [920, 1240], [1020, 1310],
-    [1500, 1560], [1600, 1520], [1705, 1585],
-    [2310, 1770], [2410, 1730], [2510, 1800],
-    [980, 2100], [1080, 2060], [1170, 2130],
-  ];
-  for (const [x, y] of planters) add('planter', x, y);
-
-  const brokenTreeClusters = [
-    [420, 500], [540, 860], [760, 1960], [940, 420], [1260, 940], [1840, 520], [2220, 1180], [2700, 1640], [2860, 420],
-  ];
-  for (const [x, y] of brokenTreeClusters) add('dead_tree', x, y);
-
-  const thornStrands = [
-    [520, 700], [690, 1040], [910, 1480], [1190, 1880], [1380, 520], [1690, 920], [1920, 1340], [2240, 1620], [2480, 2080], [2760, 1180],
-    [1470, 1140], [1710, 1760], [2140, 760], [980, 820], [620, 2280], [2520, 420],
-  ];
-  for (const [x, y] of thornStrands) add('dry_branch', x, y);
-
-  const corruptedGrowths = [
-    [780, 320], [1090, 760], [1560, 680], [2320, 420], [2660, 920], [760, 1660], [1180, 1260], [1850, 1500], [2280, 2060], [2870, 1340],
-  ];
-  for (const [x, y] of corruptedGrowths) add('bush', x, y);
-
-  const thornCorals = [
-    [835, 300], [1460, 610], [1880, 500], [2860, 820], [1180, 1190], [1760, 1490], [2620, 1710], [1240, 2030],
-  ];
-  for (const [x, y] of thornCorals) add('thorn_coral', x, y);
-
-  const voidDiscs = [
-    [905, 365], [1540, 575], [2350, 575], [2910, 900], [1090, 1325], [1760, 1595], [2580, 1820], [1240, 2160],
-  ];
-  for (const [x, y] of voidDiscs) add('void_disc', x, y);
-
-  const scatteredMarkers = [
-    [980, 2180], [1480, 2080], [1980, 2120], [2500, 1960], [2900, 2280], [350, 1740], [410, 1260], [1740, 340],
-  ];
-  for (const [x, y] of scatteredMarkers) add('tomb', x, y);
-
-  return obstacles;
-}
-
-function generateBloodTempleObstacles(): Obstacle[] {
-  const obstacles: Obstacle[] = [];
-  let id = 0;
-  const add = (type: Obstacle['type'], x: number, y: number, extra: Partial<Obstacle> = {}) => {
-    obstacles.push({ id: id++, type, x: Math.round(x), y: Math.round(y), ...extra });
-  };
-
-  const thrones = [
-    [1600, 620], [1600, 1780], [1120, 1180], [2080, 1180], [1120, 1420], [2080, 1420],
-  ];
-  for (const [x, y] of thrones) add('bone_throne', x, y);
-
-  const masts = [
-    [820, 520], [1160, 520], [2040, 520], [2380, 520],
-    [820, 1880], [1160, 1880], [2040, 1880], [2380, 1880],
-    [1600, 900], [1600, 1500],
-  ];
-  for (const [x, y] of masts) add('bone_mast', x, y);
-
-  const mutantTrees = [
-    [310, 760], [360, WORLD_HEIGHT / 2], [310, 1640],
-    [WORLD_WIDTH - 310, 760], [WORLD_WIDTH - 360, WORLD_HEIGHT / 2], [WORLD_WIDTH - 310, 1640],
-  ];
-  for (const [x, y] of mutantTrees) add('mutant_tree', x, y);
-
-  const fountains = [
-    [1600, 1200], [1600, 1020], [1600, 1380], [1320, 1200], [1880, 1200],
-  ];
-  for (const [x, y] of fountains) add('blood_fountain', x, y);
-
-  const rails = [
-    [980, 760], [1280, 760], [1920, 760], [2220, 760],
-    [980, 1640], [1280, 1640], [1920, 1640], [2220, 1640],
-    [860, 1200], [2340, 1200], [860, 1360], [2340, 1360],
-  ];
-  for (const [x, y] of rails) add('dry_branch', x, y);
-
-  const bloodGrowth = [
-    [760, 280], [2440, 280], [760, 2120], [2440, 2120], [1600, 300], [1600, 2100],
-  ];
-  for (const [x, y] of bloodGrowth) add('bush', x, y);
-
-  return obstacles;
-}
-
-function generateMireObstacles(): Obstacle[] {
-  const obstacles: Obstacle[] = [];
-  let id = 0;
-  const add = (type: Obstacle['type'], x: number, y: number, extra: Partial<Obstacle> = {}) => {
-    obstacles.push({ id: id++, type, x: Math.round(x), y: Math.round(y), ...extra });
-  };
-
-  const lakes = [
-    { x: 760, y: 700, rx: 110, ry: 50, shape: 'ellipse' },
-    { x: 2330, y: 760, rx: 148, ry: 70, shape: 'irregular' },
-    { x: 1500, y: 1760, rx: 178, ry: 82, shape: 'ellipse' },
-    { x: 2740, y: 1820, rx: 94, ry: 44, shape: 'ellipse' },
-  ];
-  for (const lake of lakes) add('lake', lake.x, lake.y, lake);
-
-  for (const lake of lakes) {
-    const orbitCount = lake.rx > 140 ? 8 : 6;
-    const ring = Math.max(lake.rx, lake.ry) + 34;
-    for (let i = 0; i < orbitCount; i++) {
-      const angle = (Math.PI * 2 * i) / orbitCount;
-      const px = lake.x + Math.cos(angle) * ring;
-      const py = lake.y + Math.sin(angle) * (ring * 0.72);
-      add(i % 3 === 0 ? 'dead_tree' : 'bush', px, py);
-    }
-  }
-
-  const causewayBranches = [
-    [980, 1180], [1180, 1140], [1380, 1100], [1580, 1080], [1780, 1120], [1980, 1160],
-    [1120, 1500], [1320, 1530], [1520, 1570], [1720, 1610], [1920, 1650],
-  ];
-  for (const [x, y] of causewayBranches) add('dry_branch', x, y);
-
-  const perimeterTrees = [
-    [420, 480], [540, 1220], [410, 1940], [980, 2140], [2220, 2140], [2790, 1580], [2740, 420], [1680, 320],
-  ];
-  for (const [x, y] of perimeterTrees) add('dead_tree', x, y);
-
-  return obstacles;
-}
-
-function generateObstacles(map: MapDefinition): Obstacle[] {
-  if (map.id === 'crypt') return generateSataniaObstacles();
-  if (map.id === 'ossuary') return generateBloodTempleObstacles();
-  if (map.id === 'cloister') return generateCloisterObstacles();
-  if (map.id === 'mire') return generateMireObstacles();
-  return generateGraveyardObstacles();
-}
-
-function generateEnemies(
-  obstacles: Obstacle[],
-  hordeLevel: number,
-  map: MapDefinition,
-  opts: { bossPhase?: boolean; difficultyTier?: number } = {}
-): Record<string, Enemy> {
-  if (map.explorationOnly) return {};
-  const enemies: Record<string, Enemy> = {};
-  const placed: Enemy[] = [];
-  let enemyId = 0;
-  const profile = HORDE_SCALING_PROFILES[hordeLevel] ?? HORDE_SCALING_PROFILES[1];
-  const difficultyTier = Math.max(0, opts.difficultyTier ?? 0);
-  const difficultyScale = 1 + difficultyTier * 0.18;
-  const countScale = 1 + difficultyTier * 0.12;
-  const bossPhase = Boolean(opts.bossPhase);
-  const bossArchetype = BOSS_ARCHETYPES[map.bossType] ?? BOSS_ARCHETYPES.gargoyle;
-  const archetypes: EnemyArchetype[] = bossPhase
-    ? (bossArchetype ? [bossArchetype] : [])
-    : getNormalArchetypesForMap(map.id);
-
-  const canPlace = (x: number, y: number, enemyType: EnemyType, ignoreObstacles = false): boolean => {
-    if (x < OBSTACLE_PLACEMENT_MARGIN || x > WORLD_WIDTH - OBSTACLE_PLACEMENT_MARGIN) return false;
-    if (y < OBSTACLE_PLACEMENT_MARGIN || y > WORLD_HEIGHT - OBSTACLE_PLACEMENT_MARGIN) return false;
-    if (Math.abs(x - WORLD_WIDTH / 2) < OBSTACLE_CENTER_CLEAR_RADIUS && Math.abs(y - WORLD_HEIGHT / 2) < OBSTACLE_CENTER_CLEAR_RADIUS) return false;
-    if (!ignoreObstacles && obstacles.some(o => OverlapsObstacle(x, y, o))) return false;
-    if (placed.some(e => distanceSq(x, y, e.x, e.y) < ENEMY_SEPARATION_DISTANCE * ENEMY_SEPARATION_DISTANCE)) return false;
-    return true;
-  };
-
-  const addEnemy = (archetype: EnemyArchetype, x: number, y: number, isBoss: boolean) => {
-    const id = `enemy_${enemyId++}`;
-    const maxHealth = Math.max(1, Math.round(archetype.maxHealth * profile.healthMultiplier * difficultyScale));
-    const enemy: Enemy = {
-      id,
-      type: archetype.type,
-      isBoss,
-      tier: archetype.tier,
-      x,
-      y,
-      targetX: x,
-      targetY: y,
-      homeX: x,
-      homeY: y,
-      speed: archetype.speed * profile.speedMultiplier * (isBoss ? 1.02 : 1),
-      maxHealth,
-      health: maxHealth,
-      aggroRange: archetype.aggroRange + profile.aggroBonus,
-      attackRange: archetype.attackRange + profile.attackRangeBonus,
-      damage: Math.max(1, Math.round(archetype.damage * profile.damageMultiplier * difficultyScale)),
-      attackCooldownMs: Math.max(250, Math.round(archetype.attackCooldownMs * profile.cooldownMultiplier * Math.max(0.82, 1 - difficultyTier * 0.04))),
-      lastAttackTime: 0,
-      activeStatuses: [],
-      specialCooldownMs: archetype.specialCooldownMs,
-      ultimateCooldownMs: archetype.ultimateCooldownMs,
-      lastSpecialTime: 0,
-      lastUltimateTime: 0,
-      visualScale: archetype.visualScale,
-    };
-    enemies[id] = enemy;
-    placed.push(enemy);
-  };
-
-  for (const archetype of archetypes) {
-    const countForHorde = bossPhase ? 1 : Math.max(1, Math.round(archetype.count * profile.countMultiplier * countScale));
-    for (let i = 0; i < countForHorde; i++) {
-      let spawnX = Math.round(OBSTACLE_PLACEMENT_MARGIN + Math.random() * (WORLD_WIDTH - OBSTACLE_PLACEMENT_MARGIN * 2));
-      let spawnY = Math.round(OBSTACLE_PLACEMENT_MARGIN + Math.random() * (WORLD_HEIGHT - OBSTACLE_PLACEMENT_MARGIN * 2));
-
-      if (bossPhase) {
-        spawnX = Math.round(WORLD_WIDTH * 0.5 + (map.id === 'graveyard' ? 0 : (Math.random() - 0.5) * 260));
-        spawnY = Math.round(WORLD_HEIGHT * 0.22 + (map.id === 'graveyard' ? 0 : (Math.random() - 0.5) * 160));
-      }
-
-      let placedEnemy = false;
-      for (let attempt = 0; attempt < 420; attempt++) {
-        if (canPlace(spawnX, spawnY, archetype.type, bossPhase)) {
-          addEnemy(archetype, spawnX, spawnY, bossPhase);
-          placedEnemy = true;
-          break;
-        }
-
-        if (bossPhase) {
-          spawnX = Math.round(WORLD_WIDTH * 0.5 + (Math.random() - 0.5) * 360);
-          spawnY = Math.round(WORLD_HEIGHT * 0.18 + (Math.random() - 0.5) * 220);
-        } else {
-          spawnX = Math.round(OBSTACLE_PLACEMENT_MARGIN + Math.random() * (WORLD_WIDTH - OBSTACLE_PLACEMENT_MARGIN * 2));
-          spawnY = Math.round(OBSTACLE_PLACEMENT_MARGIN + Math.random() * (WORLD_HEIGHT - OBSTACLE_PLACEMENT_MARGIN * 2));
-        }
-      }
-
-      if (!placedEnemy) {
-        addEnemy(
-          archetype,
-          Math.max(OBSTACLE_PLACEMENT_MARGIN, Math.min(WORLD_WIDTH - OBSTACLE_PLACEMENT_MARGIN, spawnX)),
-          Math.max(OBSTACLE_PLACEMENT_MARGIN, Math.min(WORLD_HEIGHT - OBSTACLE_PLACEMENT_MARGIN, spawnY)),
-          bossPhase,
-        );
-      }
-    }
-  }
-
-  return enemies;
-}
-
 function IsDamageOverTime(status: ActiveStatus): boolean {
   return status.kind === 'bleed' || status.kind === 'poison' || status.kind === 'toxic';
 }
@@ -854,15 +234,10 @@ export class GameStateManager implements CombatApi {
   private pendingEnemyBasicAttacks: PendingEnemyBasicAttack[] = [];
   private pendingMedusaDodges: PendingMedusaDodge[] = [];
   private batChannels: Record<string, BatChannelState> = {};
-  private enemyWindups: Record<string, { kind: 'special' | 'ultimate'; shape: 'circle' | 'cone' | 'line'; resolveAt: number; telegraphId?: string; targetX: number; targetY: number; radius?: number; arc?: number; angle?: number; width?: number; length?: number; damage: number; slowPct?: number; sourceType: EnemyType; }> = {};
+  private enemyWindups: Record<string, EnemyWindup> = {};
   private lastAcceptedMoveAtMs: Record<string, number> = {};
   private sessionWipePendingRejoin = false;
-  private currentHordeLevel = 1;
-  private readonly maxHordeLevel = 3;
-  private currentCycleMaps: MapDefinition[] = selectMapsForCycle();
-  private currentMapIndex = 0;
-  private cycleCount = 0; // maps cleared in current run
-  private inBossPhase = false;
+  private readonly scenarios = new ScenarioManager();
 
   private state: GameState = {
     players: {},
@@ -870,7 +245,7 @@ export class GameStateManager implements CombatApi {
     summons: {},
     totalPlayers: 0,
     tick: 0,
-    obstacles: generateObstacles(this.currentMap()),
+    obstacles: this.scenarios.BuildObstacles(),
     visibilityRadius: VISIBILITY_RADIUS,
     healPacks: {},
     telegraphs: [],
@@ -881,33 +256,13 @@ export class GameStateManager implements CombatApi {
   };
 
   constructor() {
-    this.state.enemies = generateEnemies(this.state.obstacles, this.currentHordeLevel, this.currentMap(), { bossPhase: false, difficultyTier: this.difficultyTier });
+    this.state.enemies = this.scenarios.SpawnEnemies(this.state.obstacles);
     this.state.session = this.buildSessionMeta();
   }
 
-  private get difficultyTier(): number {
-    return Math.floor(this.cycleCount / MAPS_PER_CYCLE);
-  }
-
-  private currentMap(): MapDefinition {
-    if (this.currentCycleMaps.length === 0) return MAP_POOL[0] ?? { id: 'graveyard', name: 'Graves of Nihilia', bossType: 'reaper' };
-    return this.currentCycleMaps[this.currentMapIndex % this.currentCycleMaps.length];
-  }
-
-  private startNewMapCycle(): void {
-    this.currentCycleMaps = selectMapsForCycle();
-    this.currentMapIndex = 0;
-  }
-
   private buildSessionMeta(): SessionStateMeta {
-    const map = this.currentMap();
     return {
-      mapId: map.id,
-      mapName: map.name,
-      hordeIndex: this.currentHordeLevel,
-      bossPhase: this.inBossPhase,
-      cycleCount: this.cycleCount,
-      difficultyTier: this.difficultyTier,
+      ...this.scenarios.GetMeta(),
       ascensionRemainingMs: this.ascensionEndsAtMs === null ? null : Math.max(0, this.ascensionEndsAtMs - Date.now()),
     };
   }
@@ -926,16 +281,12 @@ export class GameStateManager implements CombatApi {
     this.ascensionCount = 0;
     this.lastAcceptedMoveAtMs = {};
     this.sessionWipePendingRejoin = false;
-    this.currentHordeLevel = 1;
-    this.cycleCount = 0;
-    this.startNewMapCycle();
-    this.inBossPhase = false;
-    const map = this.currentMap();
-    const obstacles = generateObstacles(map);
+    this.scenarios.Reset();
+    const obstacles = this.scenarios.BuildObstacles();
 
     this.state = {
       players: {},
-      enemies: generateEnemies(obstacles, this.currentHordeLevel, map, { bossPhase: false, difficultyTier: this.difficultyTier }),
+      enemies: this.scenarios.SpawnEnemies(obstacles),
       summons: {},
       totalPlayers: 0,
       tick: 0,
@@ -948,27 +299,6 @@ export class GameStateManager implements CombatApi {
       session: this.buildSessionMeta(),
       rankingTop: readRankingTop(),
     };
-  }
-
-  private spawnNextEnemyHorde(): void {
-    if (this.inBossPhase) return;
-    const map = this.currentMap();
-    if (map.explorationOnly) {
-      this.state.enemies = {};
-      this.state.session = this.buildSessionMeta();
-      return;
-    }
-    if (this.currentHordeLevel >= this.maxHordeLevel) {
-      // Time for boss phase
-      this.inBossPhase = true;
-      this.state.enemies = generateEnemies(this.state.obstacles, this.currentHordeLevel, map, { bossPhase: true, difficultyTier: this.difficultyTier });
-      this.state.session = this.buildSessionMeta();
-      return;
-    }
-    const nextHordeLevel = this.currentHordeLevel + 1;
-    this.state.enemies = generateEnemies(this.state.obstacles, nextHordeLevel, map, { bossPhase: false, difficultyTier: this.difficultyTier });
-    this.currentHordeLevel = nextHordeLevel;
-    this.state.session = this.buildSessionMeta();
   }
 
   addPlayer(player: Player): void {
@@ -993,11 +323,8 @@ export class GameStateManager implements CombatApi {
   findSpawnPosition(): { x: number; y: number } {
     const attempts = 1000;
     for (let i = 0; i < attempts; i++) {
-      const x = OBSTACLE_PLACEMENT_MARGIN + Math.floor(Math.random() * (WORLD_WIDTH - OBSTACLE_PLACEMENT_MARGIN * 2));
-      const y = OBSTACLE_PLACEMENT_MARGIN + Math.floor(Math.random() * (WORLD_HEIGHT - OBSTACLE_PLACEMENT_MARGIN * 2));
-
-      // Keep center clear as in obstacle placement
-      if (Math.abs(x - WORLD_WIDTH / 2) < OBSTACLE_CENTER_CLEAR_RADIUS && Math.abs(y - WORLD_HEIGHT / 2) < OBSTACLE_CENTER_CLEAR_RADIUS) continue;
+      const { x, y } = GetRandomPoint();
+      if (!IsPlaceable({ x, y })) continue;
 
       // Avoid obstacles
       const hitObs = this.state.obstacles.some(o => OverlapsObstacle(x, y, o));
@@ -1597,222 +924,97 @@ export class GameStateManager implements CombatApi {
     return hits;
   }
 
-  private resolveEnemyStrike(strike: PendingEnemyStrike): void {
-    const lineEffect = strike.shape === 'line' ? lineCasterEffectKind(strike.sourceType) : null;
-    if (lineEffect) {
+  private ShowEnemyAttack(enemy: Enemy, attack: EnemyAttack, from: Point, to: Point): void {
+    const { shape, length, width, radius, arc } = attack;
+    const angle = GetAngle(from, to);
+    const origin = shape === 'circle' ? to : from;
+
+    if (attack.effect) {
+      const durationMs = shape === 'circle' ? 560 : attack.returns ? 380 : 420;
       this.addEnemyTriggerEffect({
-        enemyId: strike.sourceId,
-        sourceType: strike.sourceType,
-        kind: lineEffect,
-        x: strike.originX,
-        y: strike.originY,
-        targetX: strike.targetX,
-        targetY: strike.targetY,
-        angle: Math.atan2(strike.targetY - strike.originY, strike.targetX - strike.originX),
-        length: strike.length,
-        expiresAtMs: Date.now() + 380,
+        enemyId: enemy.id, sourceType: enemy.type, kind: attack.effect,
+        x: origin.x, y: origin.y, targetX: to.x, targetY: to.y, angle, radius, length, width,
+        expiresAtMs: Date.now() + durationMs,
+      });
+    } else if (attack.theme) {
+      this.AddEffect({
+        shape: attack.returns ? 'bolt' : shape, theme: attack.theme,
+        x: origin.x, y: origin.y, targetX: to.x, targetY: to.y,
+        angle: shape === 'circle' ? 0 : angle, radius, length, width, arc, durationMs: attack.returns ? 300 : 460,
       });
     }
+  }
 
-    if (strike.shape === 'circle') {
-      this.damagePlayersInCircle(strike.targetX, strike.targetY, strike.radius ?? 60, strike.damage, strike.slowPct, this.state.enemies[strike.sourceId]);
-      return;
+  private HitWithEnemyAttack(enemy: Enemy | undefined, attack: EnemyAttack, from: Point, to: Point, damage: number): void {
+    const { shape, length = 240, width = 42, radius = 60, arc = 80, slowPct } = attack;
+    if (shape === 'circle') {
+      this.damagePlayersInCircle(to.x, to.y, radius, damage, slowPct, enemy);
+    } else if (shape === 'cone') {
+      const angle = GetAngle(from, to);
+      this.damagePlayersInCone(from.x, from.y, Math.cos(angle), Math.sin(angle), length, arc, damage, enemy);
+    } else {
+      this.damagePlayersInLine(from.x, from.y, to.x, to.y, length, width, damage, slowPct, enemy);
     }
-
-    this.damagePlayersInLine(
-      strike.originX,
-      strike.originY,
-      strike.targetX,
-      strike.targetY,
-      strike.length ?? 240,
-      strike.width ?? 42,
-      strike.damage,
-      strike.slowPct,
-      this.state.enemies[strike.sourceId],
-    );
   }
 
-  private scheduleEnemyStrike(strike: PendingEnemyStrike): void {
-    this.pendingEnemyStrikes.push(strike);
+  private resolveEnemyStrike(strike: PendingEnemyStrike): void {
+    const enemy = this.state.enemies[strike.sourceId];
+    const from = { x: strike.originX, y: strike.originY };
+    const to = { x: strike.targetX, y: strike.targetY };
+    if (enemy && strike.attack.returns) this.ShowEnemyAttack(enemy, strike.attack, from, to);
+    this.HitWithEnemyAttack(enemy, strike.attack, from, to, strike.damage);
   }
 
-  private queueEnemyAbility(
-    enemy: Enemy,
-    now: number,
-    payload: { kind: 'special' | 'ultimate'; shape: 'circle' | 'cone' | 'line'; targetX: number; targetY: number; radius?: number; arc?: number; angle?: number; width?: number; length?: number; damage: number; slowPct?: number; windupMs: number }
-  ): void {
-    const expiresAtMs = now + payload.windupMs + 200;
-    const telegraphAngle = payload.angle ?? (payload.shape === 'line'
-      ? Math.atan2(payload.targetY - enemy.y, payload.targetX - enemy.x)
-      : undefined);
-    const telegraphX = payload.shape === 'line' ? enemy.x : payload.targetX;
-    const telegraphY = payload.shape === 'line' ? enemy.y : payload.targetY;
+  private queueEnemyAttack(enemy: Enemy, attack: EnemyAttack, target: Point, now: number): void {
+    const angle = GetAngle(enemy, target);
+    const reach = attack.length ?? 0;
+    const aim = attack.shape === 'circle'
+      ? { x: attack.landsOnTarget ? target.x : enemy.x, y: attack.landsOnTarget ? target.y : enemy.y }
+      : { x: enemy.x + Math.cos(angle) * reach, y: enemy.y + Math.sin(angle) * reach };
+    const origin = attack.shape === 'circle' ? aim : enemy;
     const telegraphId = this.addTelegraph({
-      enemyId: enemy.id,
-      shape: payload.shape,
-      x: telegraphX,
-      y: telegraphY,
-      radius: payload.radius,
-      length: payload.length,
-      width: payload.width,
-      angle: telegraphAngle,
-      arc: payload.arc,
-      expiresAtMs,
+      enemyId: enemy.id, shape: attack.shape, x: origin.x, y: origin.y, angle,
+      radius: attack.radius, length: attack.length, width: attack.width, arc: attack.arc,
+      expiresAtMs: now + attack.windupMs + 200,
     });
 
     this.enemyWindups[enemy.id] = {
-      kind: payload.kind,
-      shape: payload.shape,
-      resolveAt: now + payload.windupMs,
-      telegraphId,
-      targetX: payload.targetX,
-      targetY: payload.targetY,
-      radius: payload.radius,
-      arc: payload.arc,
-      angle: telegraphAngle,
-      width: payload.width,
-      length: payload.length,
-      damage: payload.damage,
-      slowPct: payload.slowPct,
-      sourceType: enemy.type,
+      attack, telegraphId, angle, targetX: aim.x, targetY: aim.y,
+      resolveAt: now + attack.windupMs,
+      damage: Math.round(enemy.damage * attack.damageRatio),
     };
-
-    if (payload.kind === 'special') enemy.lastSpecialTime = now;
-    if (payload.kind === 'ultimate') enemy.lastUltimateTime = now;
   }
 
   private resolveEnemyWindup(enemyId: string, now: number): void {
-    const pending = this.enemyWindups[enemyId];
-    if (!pending || pending.resolveAt > now) return;
+    const windup = this.enemyWindups[enemyId];
+    if (!windup || windup.resolveAt > now) return;
     delete this.enemyWindups[enemyId];
-    this.removeTelegraph(pending.telegraphId);
+    this.removeTelegraph(windup.telegraphId);
 
     const enemy = this.state.enemies[enemyId];
     if (!enemy) return;
-    const resolveNow = now;
+    const { attack, damage, targetX, targetY } = windup;
+    const from = { x: enemy.x, y: enemy.y };
+    const to = { x: targetX, y: targetY };
+    this.HitWithEnemyAttack(enemy, attack, from, to, damage);
+    this.ShowEnemyAttack(enemy, attack, from, to);
 
-    switch (pending.shape) {
-      case 'circle':
-        this.damagePlayersInCircle(pending.targetX, pending.targetY, pending.radius ?? 60, pending.damage, pending.slowPct, enemy);
-        break;
-      case 'cone':
-        this.damagePlayersInCone(
-          enemy.x,
-          enemy.y,
-          pending.angle ? Math.cos(pending.angle) : 1,
-          pending.angle ? Math.sin(pending.angle) : 0,
-          pending.length ?? pending.radius ?? 160,
-          pending.arc ?? 80,
-          pending.damage,
-          enemy,
-        );
-        break;
-      case 'line':
-        this.damagePlayersInLine(
-          enemy.x,
-          enemy.y,
-          pending.targetX,
-          pending.targetY,
-          pending.length ?? 240,
-          pending.width ?? 40,
-          pending.damage,
-          pending.slowPct,
-          enemy,
-        );
-        break;
-    }
-
-    const pendingLineEffect = pending.shape === 'line' ? lineCasterEffectKind(pending.sourceType) : null;
-    const pendingBurstEffect = pending.shape === 'circle' ? burstEffectKind(pending.sourceType) : null;
-    const pendingBruiserEffect = pending.shape === 'line' ? bruiserEffectKind(pending.sourceType) : null;
-
-    if (pendingLineEffect) {
-      this.addEnemyTriggerEffect({
-        enemyId,
-        sourceType: pending.sourceType,
-        kind: pendingLineEffect,
-        x: enemy.x,
-        y: enemy.y,
-        targetX: pending.targetX,
-        targetY: pending.targetY,
-        angle: Math.atan2(pending.targetY - enemy.y, pending.targetX - enemy.x),
-        length: pending.length,
-        expiresAtMs: resolveNow + 380,
+    if (attack.returns) {
+      this.pendingEnemyStrikes.push({
+        sourceId: enemyId, attack, triggerAtMs: now + 260, ticksRemaining: 1,
+        originX: targetX, originY: targetY, targetX: enemy.x, targetY: enemy.y,
+        damage: Math.round(damage * 0.85),
       });
-    } else if (pendingBurstEffect) {
-      this.addEnemyTriggerEffect({
-        enemyId,
-        sourceType: pending.sourceType,
-        kind: pendingBurstEffect,
-        x: pending.targetX,
-        y: pending.targetY,
-        radius: pending.radius ?? 80,
-        expiresAtMs: resolveNow + 560,
-      });
-    } else if (pendingBruiserEffect) {
-      this.addEnemyTriggerEffect({
-        enemyId,
-        sourceType: pending.sourceType,
-        kind: pendingBruiserEffect,
-        x: enemy.x,
-        y: enemy.y,
-        targetX: pending.targetX,
-        targetY: pending.targetY,
-        angle: Math.atan2(pending.targetY - enemy.y, pending.targetX - enemy.x),
-        length: pending.length,
-        width: pending.width,
-        expiresAtMs: resolveNow + 420,
-      });
-    }
-
-    if (isLineCasterEnemy(pending.sourceType) && pending.shape === 'line') {
-      const followupAt = resolveNow + 260;
-
-      this.scheduleEnemyStrike({
-        id: `${pending.sourceType}_return_${enemy.id}_${resolveNow.toString(36)}`,
-        sourceId: enemy.id,
-        sourceType: pending.sourceType,
-        triggerAtMs: followupAt,
-        shape: 'line',
-        originX: pending.targetX,
-        originY: pending.targetY,
-        targetX: enemy.x,
-        targetY: enemy.y,
-        length: pending.length,
-        width: pending.width,
-        damage: Math.max(4, Math.round(pending.damage * 0.85)),
-        slowPct: pending.slowPct,
-      });
-    } else if (isBurstEnemy(pending.sourceType) && pending.shape === 'circle') {
-      const ectoRadius = Math.max(40, Math.round((pending.radius ?? 80) * 0.82));
-      const ectoDamage = Math.max(5, Math.round(pending.damage * 0.6));
-      const ticks = 3;
-      const interval = 420;
-      const telegraphId = this.addTelegraph({
-        enemyId,
-        shape: 'circle',
-        x: pending.targetX,
-        y: pending.targetY,
-        radius: ectoRadius,
-        expiresAtMs: resolveNow + ticks * interval + 220,
-      });
-
-      this.scheduleEnemyStrike({
-        id: `ghoul_ecto_${enemy.id}_${resolveNow.toString(36)}`,
-        sourceId: enemy.id,
-        sourceType: 'ghoul',
-        triggerAtMs: resolveNow + interval,
-        shape: 'circle',
-        originX: pending.targetX,
-        originY: pending.targetY,
-        targetX: pending.targetX,
-        targetY: pending.targetY,
-        radius: ectoRadius,
-        damage: ectoDamage,
-        slowPct: pending.slowPct,
-        repeatIntervalMs: interval,
-        ticksRemaining: ticks,
-        telegraphId,
+    } else if (attack.lingers) {
+      const pool = { ...attack, radius: Math.round((attack.radius ?? 80) * 0.82) };
+      this.pendingEnemyStrikes.push({
+        sourceId: enemyId, attack: pool, triggerAtMs: now + POOL_TICK_MS, ticksRemaining: POOL_TICKS,
+        originX: targetX, originY: targetY, targetX, targetY,
+        damage: Math.round(damage * 0.6),
+        telegraphId: this.addTelegraph({
+          enemyId, shape: 'circle', x: targetX, y: targetY, radius: pool.radius,
+          expiresAtMs: now + POOL_TICKS * POOL_TICK_MS + 220,
+        }),
       });
     }
   }
@@ -2424,7 +1626,7 @@ export class GameStateManager implements CombatApi {
     }
 
     const visibleObstacles = this.state.obstacles.filter((o) => {
-      const { rx, ry } = getObstacleHalfExtents(o);
+      const { rx, ry } = GetObstacleHalfExtents(o);
       const obstacleRadius = Math.max(rx, ry) + OBSTACLE_VISIBILITY_PADDING;
       const dx = o.x - local.x;
       const dy = o.y - local.y;
@@ -2506,7 +1708,7 @@ export class GameStateManager implements CombatApi {
     const candidateX = Math.max(0, Math.min(WORLD_WIDTH, enemy.x + nx * step));
     const candidateY = Math.max(0, Math.min(WORLD_HEIGHT, enemy.y + ny * step));
 
-    if (isHoverBossEnemy(enemy.type)) {
+    if (GetEnemyProfile(enemy.type).flies) {
       enemy.x = candidateX;
       enemy.y = candidateY;
       return;
@@ -2537,7 +1739,6 @@ export class GameStateManager implements CombatApi {
     const players = Object.values(this.state.players).filter((p) => !p.isDead);
 
     for (const enemy of Object.values(this.state.enemies)) {
-      let queuedAbility = false;
       // Resolve pending windups first
       const windup = this.enemyWindups[enemy.id];
       if (windup) {
@@ -2573,117 +1774,19 @@ export class GameStateManager implements CombatApi {
         enemy.targetY = closest.y;
         const dist = Math.sqrt(closestDistSq);
 
-        // Decide on special/ultimate casts when in range and off cooldown
-        const specialReady = enemy.specialCooldownMs ? now - (enemy.lastSpecialTime ?? 0) >= enemy.specialCooldownMs : false;
-        const ultimateReady = enemy.ultimateCooldownMs ? now - (enemy.lastUltimateTime ?? 0) >= enemy.ultimateCooldownMs : false;
-
-        if (!this.enemyWindups[enemy.id]) {
-          if (ultimateReady && enemy.isBoss) {
-            if (enemy.type === 'reaper') {
-              const len = 320;
-              const width = 92;
-              const windupMs = 1050;
-              const targetX = closest.x;
-              const targetY = closest.y;
-              this.queueEnemyAbility(enemy, now, {
-                kind: 'ultimate',
-                shape: 'line',
-                targetX,
-                targetY,
-                length: len,
-                width,
-                damage: Math.max(10, Math.round(enemy.damage * 2.1)),
-                slowPct: 0.35,
-                windupMs,
-              });
-              queuedAbility = true;
-            } else {
-              // Winged Satania bosses and gargoyles use a radial devastation burst.
-              const windupMs = 920;
-              const radius = 190;
-              this.queueEnemyAbility(enemy, now, {
-                kind: 'ultimate',
-                shape: 'circle',
-                targetX: enemy.x,
-                targetY: enemy.y,
-                radius,
-                damage: Math.max(12, Math.round(enemy.damage * 1.8)),
-                slowPct: 0.28,
-                windupMs,
-              });
-              queuedAbility = true;
-            }
-          } else if (specialReady) {
-            if (isLineCasterEnemy(enemy.type) && dist <= 140) {
-              const aim = this.directionFromPlayer({ x: enemy.x, y: enemy.y } as Player, closest.x, closest.y);
-              this.queueEnemyAbility(enemy, now, {
-                kind: 'special',
-                shape: 'line',
-                targetX: enemy.x + aim.x * 160,
-                targetY: enemy.y + aim.y * 160,
-                length: 160,
-                width: 50,
-                angle: Math.atan2(aim.y, aim.x),
-                damage: Math.max(6, Math.round(enemy.damage * 1.25)),
-                windupMs: 520,
-              });
-              queuedAbility = true;
-            } else if (isBurstEnemy(enemy.type) && dist <= 360) {
-              this.queueEnemyAbility(enemy, now, {
-                kind: 'special',
-                shape: 'circle',
-                targetX: closest.x,
-                targetY: closest.y,
-                radius: 80,
-                damage: Math.max(8, Math.round(enemy.damage * 1.45)),
-                slowPct: 0.22,
-                windupMs: 720,
-              });
-              queuedAbility = true;
-            } else if (isBruiserEnemy(enemy.type) && dist <= 140) {
-              const aim = this.directionFromPlayer({ x: enemy.x, y: enemy.y } as Player, closest.x, closest.y);
-              this.queueEnemyAbility(enemy, now, {
-                kind: 'special',
-                shape: 'line',
-                targetX: enemy.x + aim.x * 220,
-                targetY: enemy.y + aim.y * 220,
-                length: 220,
-                width: 64,
-                damage: Math.max(10, Math.round(enemy.damage * 1.5)),
-                windupMs: 660,
-              });
-              queuedAbility = true;
-            } else if (isHoverBossEnemy(enemy.type) && dist <= 280) {
-              this.queueEnemyAbility(enemy, now, {
-                kind: 'special',
-                shape: 'circle',
-                targetX: enemy.x,
-                targetY: enemy.y,
-                radius: 140,
-                damage: Math.max(12, Math.round(enemy.damage * 1.55)),
-                slowPct: 0.2,
-                windupMs: 880,
-              });
-              queuedAbility = true;
-            } else if (enemy.type === 'reaper' && dist <= 280) {
-              const aim = this.directionFromPlayer({ x: enemy.x, y: enemy.y } as Player, closest.x, closest.y);
-              this.queueEnemyAbility(enemy, now, {
-                kind: 'special',
-                shape: 'cone',
-                targetX: enemy.x + aim.x * 140,
-                targetY: enemy.y + aim.y * 140,
-                angle: Math.atan2(aim.y, aim.x),
-                arc: 110,
-                length: 210,
-                damage: Math.max(12, Math.round(enemy.damage * 1.65)),
-                windupMs: 780,
-              });
-              queuedAbility = true;
-            }
-          }
+        const { special, ultimate } = GetEnemyProfile(enemy.type);
+        const isSpecialReady = now - (enemy.lastSpecialTime ?? 0) >= (enemy.specialCooldownMs ?? Infinity);
+        const isUltimateReady = now - (enemy.lastUltimateTime ?? 0) >= (enemy.ultimateCooldownMs ?? Infinity);
+        if (ultimate && isUltimateReady) {
+          this.queueEnemyAttack(enemy, ultimate, closest, now);
+          enemy.lastUltimateTime = now;
+          continue;
         }
-
-        if (queuedAbility) continue;
+        if (isSpecialReady && dist <= (special.castRange ?? Infinity)) {
+          this.queueEnemyAttack(enemy, special, closest, now);
+          enemy.lastSpecialTime = now;
+          continue;
+        }
 
         if (dist > enemy.attackRange * 0.82) {
           this.moveEnemy(enemy, closest.x, closest.y, enemy.isBoss ? 1.06 : 1);
@@ -2874,13 +1977,8 @@ export class GameStateManager implements CombatApi {
       }
 
       this.resolveEnemyStrike(strike);
-      const hasNextTick = strike.ticksRemaining && strike.ticksRemaining > 1 && strike.repeatIntervalMs;
-      if (hasNextTick) {
-        enemyStrikeNext.push({
-          ...strike,
-          triggerAtMs: now + (strike.repeatIntervalMs ?? 0),
-          ticksRemaining: (strike.ticksRemaining ?? 1) - 1,
-        });
+      if (strike.ticksRemaining > 1) {
+        enemyStrikeNext.push({ ...strike, triggerAtMs: now + POOL_TICK_MS, ticksRemaining: strike.ticksRemaining - 1 });
       } else if (strike.telegraphId) {
         this.removeTelegraph(strike.telegraphId);
       }
@@ -3004,7 +2102,6 @@ export class GameStateManager implements CombatApi {
 
   private handleEnemyClearIfNeeded(): void {
     if (this.state.totalPlayers <= 0) return;
-    if (this.currentMap().explorationOnly) return;
     if (Object.keys(this.state.enemies).length > 0) return;
 
     const now = Date.now();
@@ -3014,15 +2111,8 @@ export class GameStateManager implements CombatApi {
     }
     if (!this.IsAscensionOver(now)) return;
 
-    if (this.inBossPhase) {
-      this.cycleCount += 1;
-      this.currentMapIndex += 1;
-      if (this.currentMapIndex >= this.currentCycleMaps.length) this.startNewMapCycle();
-      this.currentHordeLevel = 1;
-      this.inBossPhase = false;
-      const map = this.currentMap();
-      const obstacles = generateObstacles(map);
-      this.state.obstacles = obstacles;
+    if (this.scenarios.Advance()) {
+      this.state.obstacles = this.scenarios.BuildObstacles();
       this.state.summons = {};
       this.state.healPacks = {};
       this.state.telegraphs = [];
@@ -3031,7 +2121,7 @@ export class GameStateManager implements CombatApi {
       this.decoys = [];
       for (const memory of Object.values(this.memories)) memory.hasRevived = 0;
       this.enemyWindups = {};
-      this.state.enemies = generateEnemies(obstacles, this.currentHordeLevel, map, { bossPhase: false, difficultyTier: this.difficultyTier });
+      this.state.enemies = this.scenarios.SpawnEnemies(this.state.obstacles);
       for (const player of Object.values(this.state.players)) {
         if (player.isDead) continue;
         const spawn = this.findSpawnPosition();
@@ -3039,7 +2129,7 @@ export class GameStateManager implements CombatApi {
         player.action = 'idle';
       }
     } else {
-      this.spawnNextEnemyHorde();
+      this.state.enemies = this.scenarios.SpawnEnemies(this.state.obstacles);
     }
 
     this.state.session = this.buildSessionMeta();

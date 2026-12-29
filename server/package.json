@@ -5,7 +5,7 @@
     "build": "tsc",
     "start": "node dist/server/src/index.js",
     "dev": "ts-node src/index.ts",
-    "test": "ts-node test/movement.test.ts && ts-node test/ascension.test.ts",
+    "test": "ts-node test/movement.test.ts && ts-node test/ascension.test.ts && ts-node test/scenarios.test.ts",
     "lint": "eslint src --ext .ts"
   },
   "dependencies": {

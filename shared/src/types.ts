@@ -1,3 +1,4 @@
+import type { EnemyType, MapId } from './scenarios';
 import type { EnhancementId, HiddenAbilityId, HiddenPath } from './ascension';
 
 export type PlayerAction = 'idle' | 'move' | 'attack' | 'dodge' | 'special' | 'ultimate';
@@ -14,8 +15,7 @@ export const VISIBILITY_RADIUS = 980;
 export const TICK_INTERVAL_MS = 50;
 
 export type CreepDesign = 'ghost' | 'bat' | 'cat' | 'vampire' | 'zombie' | 'medusa' | 'sphynx';
-export type EnemyType = 'skeleton' | 'ghoul' | 'gravekeeper' | 'gargoyle' | 'reaper' | 'skitterfang' | 'vilehowler' | 'thornmaw' | 'cinderdrake';
-export type MapId = 'graveyard' | 'crypt' | 'ossuary' | 'cloister' | 'mire';
+export type { EnemyType, MapId };
 
 export interface CooldownState {
   slot: AbilitySlot;
@@ -87,7 +87,6 @@ export interface Enemy {
   windupUntilMs?: number;
   windupKind?: 'special' | 'ultimate';
   windupTelegraphId?: string;
-  visualScale?: number;
 }
 
 export interface HealPack {

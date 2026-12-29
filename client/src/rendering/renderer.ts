@@ -1,6 +1,9 @@
 import { EnemyTelegraph, EnemyTriggerEffect, EnemyType, GameState, HealPack, MapId, Obstacle, PlayerAction, Summon, TICK_INTERVAL_MS, VISIBILITY_RADIUS, WORLD_WIDTH, WORLD_HEIGHT } from '../../../shared/src/types';
 import { getMoveDistanceForElapsed } from '../../../shared/src/world';
 import { drawGhost as spriteDrawGhost, drawBat as spriteDrawBat, drawCat as spriteDrawCat, drawVampire as spriteDrawVampire, drawZombie as spriteDrawZombie, drawMedusa as spriteDrawMedusa, drawSphynx as spriteDrawSphynx, type SpriteAnimationState } from './sprites';
+import { GetEnemyProfile, SCENARIOS } from '../../../shared/src/scenarios';
+import { ENEMY_SPRITES } from './enemies';
+import { SCENARIO_THEMES, type FogStyle } from './scenarios';
 import { DrawAbilityEffect, type ActiveAbilityEffect } from './ability_effects';
 import { SPRITE_COLORS, type SpritePalette } from '../domains/creeps/presentation';
 
@@ -132,55 +135,6 @@ const ENEMY_DEATH_ANIM_MS = 640;
 // Uniform sprite scale multiplier (increase to make characters bigger)
 const SPRITE_SCALE = 1.3;
 
-type FogStyle = {
-  edgeColor: string;
-  edgeAlpha: number;
-  clarityTint: string;
-  clarityAlpha: number;
-};
-
-const DEFAULT_FOG_STYLE: FogStyle = {
-  edgeColor: '12,16,22',
-  edgeAlpha: 0.8,
-  clarityTint: '255,255,255',
-  clarityAlpha: 0.045,
-};
-
-const NIHILIA_FOG_STYLE: FogStyle = {
-  edgeColor: '62,22,86',
-  edgeAlpha: 0.86,
-  clarityTint: '182,132,230',
-  clarityAlpha: 0.065,
-};
-
-const SATANIA_FOG_STYLE: FogStyle = {
-  edgeColor: '56,18,28',
-  edgeAlpha: 0.88,
-  clarityTint: '255,92,202',
-  clarityAlpha: 0.07,
-};
-
-const BLOOD_TEMPLE_FOG_STYLE: FogStyle = {
-  edgeColor: '72,16,12',
-  edgeAlpha: 0.87,
-  clarityTint: '255,186,148',
-  clarityAlpha: 0.062,
-};
-
-const CLOISTER_FOG_STYLE: FogStyle = {
-  edgeColor: '26,40,64',
-  edgeAlpha: 0.82,
-  clarityTint: '182,222,255',
-  clarityAlpha: 0.055,
-};
-
-const MIRE_FOG_STYLE: FogStyle = {
-  edgeColor: '18,34,26',
-  edgeAlpha: 0.84,
-  clarityTint: '168,210,156',
-  clarityAlpha: 0.05,
-};
-
 export class GameRenderer {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
@@ -197,8 +151,8 @@ export class GameRenderer {
   private time = 0;
   private obstacles: Obstacle[] = [];
   private visibilityRadius = VISIBILITY_RADIUS;
-  private fogStyle: FogStyle;
   private currentMapId: MapId = 'graveyard';
+  private fogStyle: FogStyle = SCENARIO_THEMES.graveyard.fog;
   private static DESIGNS = ['ghost','bat','cat','vampire','zombie','medusa','sphynx'];
   private centerScene = false; // when true, camera centers on world center instead of local player
   private viewScale = 1;
@@ -223,41 +177,6 @@ export class GameRenderer {
   private glideX = 0;
   private glideY = 0;
 
-  private resolveFogStyle(mapId: MapId): FogStyle {
-    if (mapId === 'graveyard') return NIHILIA_FOG_STYLE;
-    if (mapId === 'crypt') return SATANIA_FOG_STYLE;
-    if (mapId === 'ossuary') return BLOOD_TEMPLE_FOG_STYLE;
-    if (mapId === 'cloister') return CLOISTER_FOG_STYLE;
-    if (mapId === 'mire') return MIRE_FOG_STYLE;
-    return DEFAULT_FOG_STYLE;
-  }
-
-  private inferMapIdFromScenarioName(scenarioName: string): MapId {
-    const normalized = scenarioName.trim().toLowerCase();
-    if (normalized.includes('cloister')) return 'cloister';
-    if (normalized.includes('mire')) return 'mire';
-    if (normalized.includes('crypt')) return 'crypt';
-    if (normalized.includes('ossuary')) return 'ossuary';
-    return 'graveyard';
-  }
-
-  private getMapTransitionAccent(mapId: MapId): string {
-    if (mapId === 'cloister') return '188,226,255';
-    if (mapId === 'mire') return '188,228,162';
-    if (mapId === 'crypt') return '255,88,214';
-    if (mapId === 'ossuary') return '255,174,116';
-    return '255,154,206';
-  }
-
-  private getMapTransitionSubtitle(mapId: MapId): string {
-    if (mapId === 'graveyard') return 'Moonlit graves, violet hush, old hunger';
-    if (mapId === 'crypt') return 'Burnt plains, violet pyres, infernal carrion';
-    if (mapId === 'ossuary') return 'Black stone, blood moats, ceremonial heat';
-    if (mapId === 'cloister') return 'Cold aisles, pale glass, static prayer';
-    if (mapId === 'mire') return 'Rot water, thorn paths, breathing fog';
-    return 'Another cursed stretch of Nihilia';
-  }
-
   private ensureAudioContext(): AudioContext | null {
     if (this.audioContext) return this.audioContext;
     const AudioContextCtor = window.AudioContext || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -275,14 +194,7 @@ export class GameRenderer {
     if (!ac) return;
     void ac.resume().catch(() => undefined);
 
-    const noteSets: Record<MapId, number[]> = {
-      graveyard: [220, 261.63, 329.63],
-      crypt: [130.81, 174.61, 246.94],
-      ossuary: [155.56, 220, 277.18],
-      cloister: [293.66, 369.99, 440],
-      mire: [146.83, 185, 220],
-    };
-    const notes = noteSets[mapId] ?? noteSets.graveyard;
+    const { notes, wave, filterHz } = SCENARIO_THEMES[mapId].chime;
     const now = ac.currentTime + 0.02;
     const master = ac.createGain();
     master.gain.setValueAtTime(0.0001, now);
@@ -296,13 +208,13 @@ export class GameRenderer {
       const filter = ac.createBiquadFilter();
       const noteStart = now + index * 0.08;
       const noteEnd = noteStart + 0.42 + index * 0.05;
-      osc.type = mapId === 'cloister' ? 'sine' : mapId === 'crypt' ? 'sawtooth' : 'triangle';
+      osc.type = wave;
       osc.frequency.setValueAtTime(freq, noteStart);
       gain.gain.setValueAtTime(0.0001, noteStart);
       gain.gain.exponentialRampToValueAtTime(index === notes.length - 1 ? 0.2 : 0.12, noteStart + 0.04);
       gain.gain.exponentialRampToValueAtTime(0.0001, noteEnd);
       filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(mapId === 'mire' ? 900 : mapId === 'crypt' ? 1250 : mapId === 'ossuary' ? 1050 : 1600, noteStart);
+      filter.frequency.setValueAtTime(filterHz, noteStart);
       filter.Q.value = 0.8;
       osc.connect(gain);
       gain.connect(filter);
@@ -312,12 +224,10 @@ export class GameRenderer {
     });
   }
 
-  constructor(canvas: HTMLCanvasElement, localPlayerId: string, scenarioName = 'Graves of Nihilia') {
+  constructor(canvas: HTMLCanvasElement, localPlayerId: string) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d')!;
     this.localPlayerId = localPlayerId;
-    this.currentMapId = this.inferMapIdFromScenarioName(scenarioName);
-    this.fogStyle = this.resolveFogStyle(this.currentMapId);
     // default cursor for the game canvas
     this.canvas.style.cursor = 'crosshair';
     // Setup devicePixelRatio scaling so drawing uses CSS pixels while backing store
@@ -377,169 +287,11 @@ export class GameRenderer {
     spriteDrawSphynx(ctx, bob, colors, this.time, isLocal, variant, anim);
   }
 
-  private drawLake(ctx: CanvasRenderingContext2D, obs: Obstacle) {
-    // Dynamic lake drawing using obstacle rx/ry and renderer time for motion
-    const rx = (obs.rx && obs.rx > 10) ? obs.rx : 160;
-    const ry = (obs.ry && obs.ry > 6) ? obs.ry : Math.round(rx * 0.5);
-
-    // Animated wobble factor based on time and position seed
-    const seed = ((obs.x * 73856093) ^ (obs.y * 19349663)) >>> 0;
-    const t = (this.time * 0.001) + (seed % 100) * 0.01;
-    const wobble = 1 + Math.sin(t) * 0.02;
-
-    // Water body gradient (shift slightly with time)
-    const grad = ctx.createLinearGradient(-rx * wobble, -ry * wobble, rx * wobble, ry * wobble);
-    if (this.currentMapId === 'ossuary') {
-      grad.addColorStop(0, '#5e0505');
-      grad.addColorStop(0.45, '#d62517');
-      grad.addColorStop(1, '#4c0a05');
-    } else if (this.currentMapId === 'crypt') {
-      grad.addColorStop(0, '#230013');
-      grad.addColorStop(0.45, '#9a0f56');
-      grad.addColorStop(1, '#18000c');
-    } else if (this.currentMapId === 'mire') {
-      grad.addColorStop(0, '#0b1611');
-      grad.addColorStop(0.5, '#284a36');
-      grad.addColorStop(1, '#08100c');
-    } else if (this.currentMapId === 'cloister') {
-      grad.addColorStop(0, '#0b1220');
-      grad.addColorStop(0.5, '#1f3650');
-      grad.addColorStop(1, '#070b12');
-    } else {
-      grad.addColorStop(0, '#16021a');
-      grad.addColorStop(0.5, '#4a1650');
-      grad.addColorStop(1, '#0b0610');
-    }
-    ctx.fillStyle = grad;
-    ctx.beginPath(); ctx.ellipse(0, 0, rx * wobble, ry * wobble, 0, 0, Math.PI * 2); ctx.fill();
-
-    // Animated ripples: several ellipses with time-based scaling
-    ctx.strokeStyle = this.currentMapId === 'ossuary' ? 'rgba(255,220,150,0.04)' : this.currentMapId === 'crypt' ? 'rgba(255,184,248,0.045)' : this.currentMapId === 'mire' ? 'rgba(214,255,196,0.035)' : this.currentMapId === 'cloister' ? 'rgba(194,226,255,0.04)' : 'rgba(255,255,255,0.03)'; ctx.lineWidth = 1;
-    for (let i = 0; i < 5; i++) {
-      const phase = t * (0.6 + i * 0.12) + i * 0.7;
-      const s = 0.9 - i * 0.06 + Math.sin(phase) * 0.015;
-      ctx.beginPath();
-      ctx.ellipse(0, Math.sin(phase) * (i - 2) * 1.5, rx * s * wobble, ry * s * wobble, Math.sin(phase) * 0.05, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
-    // Shore outline
-    ctx.strokeStyle = this.currentMapId === 'mire' ? 'rgba(0,0,0,0.6)' : 'rgba(0,0,0,0.5)'; ctx.lineWidth = 3; ctx.beginPath(); ctx.ellipse(0, 0, rx * wobble, ry * wobble, 0, 0, Math.PI * 2); ctx.stroke();
-  }
-
-  private drawBush(ctx: CanvasRenderingContext2D, obs: Obstacle) {
-    // Animated purple bush: subtle wind sway using a deterministic per-bush seed
-    ctx.save();
-
-    // Deterministic seed based on obstacle properties so each bush has a different motion
-    const seed = (((obs.x | 0) * 73856093) ^ ((obs.y | 0) * 19349663) ^ ((obs.id || 0) * 83492791)) >>> 0;
-    const t = (this.time * 0.001) + (seed % 100) * 0.017;
-
-    // Per-bush parameters (vary amplitude and frequency slightly)
-    const amp = 0.04 + (seed % 37) / 1000; // radians
-    const freq = 0.8 + (seed % 13) / 20;
-    const sway = Math.sin(t * freq) * amp;
-    const bobx = Math.sin(t * (freq * 1.2) + (seed % 97) * 0.01) * 2;
-    const boby = Math.cos(t * (freq * 0.95) + (seed % 61) * 0.013) * 1;
-
-    if (this.currentMapId === 'crypt') {
-      ctx.rotate(sway * 0.5);
-      ctx.fillStyle = 'rgba(0,0,0,0.28)';
-      ctx.beginPath(); ctx.ellipse(1, 12, 18, 6, 0, 0, Math.PI * 2); ctx.fill();
-
-      const blocks = [
-        { x: -13 + bobx * 0.2, y: -3 + boby * 0.2, w: 14, h: 12 },
-        { x: -1 + bobx * 0.28, y: -8 + boby * 0.18, w: 15, h: 13 },
-        { x: 10 + bobx * 0.18, y: -1 + boby * 0.24, w: 12, h: 11 },
-        { x: 1 + bobx * 0.16, y: 4 + boby * 0.16, w: 16, h: 10 },
-      ];
-      for (let i = 0; i < blocks.length; i++) {
-        const block = blocks[i];
-        ctx.save();
-        ctx.translate(block.x, block.y);
-        ctx.rotate((((seed >> (i + 1)) % 11) - 5) * 0.012 + sway * 0.3);
-        ctx.fillStyle = i % 2 === 0 ? '#111217' : '#1d2027';
-        ctx.fillRect(-block.w / 2, -block.h / 2, block.w, block.h);
-        ctx.strokeStyle = '#4f5661';
-        ctx.lineWidth = 1.2;
-        ctx.strokeRect(-block.w / 2, -block.h / 2, block.w, block.h);
-        ctx.fillStyle = 'rgba(212, 220, 228, 0.14)';
-        ctx.fillRect(-block.w / 2 + 1.5, -block.h / 2 + 1.5, block.w - 3, 2.5);
-        ctx.restore();
-      }
-
-      const berryColor = '#a20f17';
-      const berryGlow = 'rgba(255, 98, 98, 0.25)';
-      const berries = [
-        [-10, -5, 2.7], [-2, -9, 3.1], [8, -3, 2.5], [2, 5, 2.9], [14, 2, 2.4],
-      ];
-      for (const [bx, by, radius] of berries) {
-        ctx.fillStyle = berryGlow;
-        ctx.beginPath(); ctx.arc(bx + bobx * 0.14, by + boby * 0.1, radius + 1.5, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = berryColor;
-        ctx.beginPath(); ctx.arc(bx + bobx * 0.16, by + boby * 0.12, radius, 0, Math.PI * 2); ctx.fill();
-      }
-
-      ctx.strokeStyle = 'rgba(90, 96, 104, 0.82)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(-12, 7); ctx.lineTo(-5, -2);
-      ctx.moveTo(0, 8); ctx.lineTo(2, -4);
-      ctx.moveTo(9, 6); ctx.lineTo(11, -1);
-      ctx.stroke();
-      ctx.restore();
-      return;
-    }
-
-    // Apply tiny rotation so the bush 'leans' with the wind
-    ctx.rotate(sway);
-
-    const baseFoliage = this.currentMapId === 'ossuary'
-        ? '#7f2c18'
-        : this.currentMapId === 'cloister'
-      ? '#31435a'
-      : this.currentMapId === 'mire'
-        ? '#2d4a2c'
-        : '#4b1a3a';
-    const secondaryFoliage = this.currentMapId === 'ossuary'
-        ? '#d66d2d'
-        : this.currentMapId === 'cloister'
-      ? '#6f93b8'
-      : this.currentMapId === 'mire'
-        ? '#5f8b46'
-        : '#6f2b5f';
-    const flowerColor = this.currentMapId === 'ossuary'
-        ? '#ffd28c'
-        : this.currentMapId === 'cloister'
-      ? '#d6ebff'
-      : this.currentMapId === 'mire'
-        ? '#d8f0a6'
-        : '#d8a6ff';
-
-    // Base foliage
-    ctx.fillStyle = baseFoliage;
-    ctx.beginPath(); ctx.ellipse(bobx, boby, 18, 12, 0, 0, Math.PI * 2); ctx.fill();
-
-    // Secondary lobe for silhouette variety (offset again deterministically)
-    const offX = -6 + ((seed % 9) - 4) * 0.5;
-    const offY = -4 + ((seed % 7) - 3) * 0.35;
-    ctx.fillStyle = secondaryFoliage; ctx.beginPath(); ctx.ellipse(offX + bobx * 0.4, offY + boby * 0.4, 6, 4, 0, 0, Math.PI * 2); ctx.fill();
-
-    // Tiny flowers/dots with slight flicker (not synchronized)
-    ctx.fillStyle = flowerColor;
-    const dotSeed = seed % 5;
-    ctx.fillRect(-4 + (dotSeed % 3), -2 + (dotSeed % 2), 2, 2);
-    ctx.fillRect(3 - (dotSeed % 2), 0 + ((dotSeed + 1) % 2), 2, 2);
-    ctx.fillRect(6 - ((dotSeed + 2) % 3), -3 + ((dotSeed + 2) % 2), 2, 2);
-
-    ctx.restore();
-  }
-
   updateState(state: GameState): void {
     this.obstacles = state.obstacles || [];
     this.visibilityRadius = state.visibilityRadius || VISIBILITY_RADIUS;
     const nextMapId = state.session?.mapId ?? this.currentMapId;
-    const nextMapName = state.session?.mapName ?? this.readableMapName(nextMapId);
+    const nextMapName = state.session?.mapName ?? SCENARIOS[nextMapId].name;
     const nextCycleCount = state.session?.cycleCount ?? 0;
     if (nextMapId !== this.currentMapId || !this.hasAnnouncedCurrentMap) {
       this.mapTransition = {
@@ -553,7 +305,7 @@ export class GameRenderer {
       this.hasAnnouncedCurrentMap = true;
     }
     this.currentMapId = nextMapId;
-    this.fogStyle = this.resolveFogStyle(this.currentMapId);
+    this.fogStyle = SCENARIO_THEMES[this.currentMapId].fog;
     // Sync pickups/telegraphs from authoritative state
     this.healPacks.clear();
     if (state.healPacks) {
@@ -930,7 +682,7 @@ export class GameRenderer {
       }
 
       // draw using a pre-rendered sprite (much faster than calling shadowBlur per-particle)
-      const sprite = this.getParticleSprite(p.color, p.size);
+      const sprite = this.getParticleSprite(SCENARIO_THEMES[this.currentMapId].particleColor ?? p.color, p.size);
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
       const pulse = 0.75 + 0.25 * Math.sin((this.time * 0.001 + p.phase) * p.freq * 1.5);
@@ -940,14 +692,6 @@ export class GameRenderer {
       ctx.drawImage(sprite, p.x - sw / 2, p.y - sh / 2);
       ctx.restore();
     }
-  }
-
-  private readableMapName(mapId: MapId): string {
-    if (mapId === 'cloister') return 'Cloister of Static';
-    if (mapId === 'mire') return 'Mire of Thorns';
-    if (mapId === 'crypt') return 'Plains of Satania';
-    if (mapId === 'ossuary') return 'The Blood Temple';
-    return 'Graves of Nihilia';
   }
 
   // Allow toggling whether the camera centers on the world or follows the local player
@@ -1135,8 +879,7 @@ export class GameRenderer {
     ctx.scale(this.viewScale, this.viewScale);
     ctx.translate(-cam.x, -cam.y);
 
-    // Draw graveyard ground
-    this.drawGround(ctx, cam.x, cam.y, viewWidth, viewHeight);
+    SCENARIO_THEMES[this.currentMapId].DrawGround(ctx, { x: cam.x, y: cam.y, width: viewWidth, height: viewHeight }, this.time);
 
     // Ambient particles (above ground, below obstacles/players)
     this.updateAndDrawParticles(ctx, dt, cam.x, cam.y, viewWidth, viewHeight);
@@ -1284,7 +1027,7 @@ export class GameRenderer {
     const driftY = (1 - fadeIn) * 18 - (1 - fadeOut) * 8;
     const flash = Math.sin(progress * Math.PI) * 0.12;
     const shockwave = Math.sin(Math.min(1, progress / 0.32) * Math.PI);
-    const accent = this.getMapTransitionAccent(this.mapTransition.mapId);
+    const accent = SCENARIO_THEMES[this.mapTransition.mapId].accent;
 
     ctx.save();
     ctx.fillStyle = `rgba(0,0,0,${(0.16 + alpha * 0.16).toFixed(3)})`;
@@ -1335,414 +1078,10 @@ export class GameRenderer {
     ctx.font = '700 28px Courier New, monospace';
     ctx.fillText(this.mapTransition.mapName.toUpperCase(), width / 2, panelY + 64);
 
-    const subtitle = this.getMapTransitionSubtitle(this.mapTransition.mapId);
+    const subtitle = SCENARIOS[this.mapTransition.mapId].subtitle;
     ctx.fillStyle = `rgba(220,226,232,${(0.68 * alpha).toFixed(3)})`;
     ctx.font = '12px Courier New, monospace';
     ctx.fillText(subtitle, width / 2, panelY + 94);
-    ctx.restore();
-  }
-
-  private drawGround(
-    ctx: CanvasRenderingContext2D,
-    camX: number, camY: number, vw: number, vh: number
-  ): void {
-    if (this.currentMapId === 'crypt') {
-      this.drawSataniaGround(ctx, camX, camY, vw, vh);
-      return;
-    }
-    if (this.currentMapId === 'ossuary') {
-      this.drawBloodTempleGround(ctx, camX, camY, vw, vh);
-      return;
-    }
-    if (this.currentMapId === 'cloister') {
-      this.drawCloisterGround(ctx, camX, camY, vw, vh);
-      return;
-    }
-    if (this.currentMapId === 'mire') {
-      this.drawMireGround(ctx, camX, camY, vw, vh);
-      return;
-    }
-    this.drawGraveyardGround(ctx, camX, camY, vw, vh);
-  }
-
-  private drawGraveyardGround(
-    ctx: CanvasRenderingContext2D,
-    camX: number, camY: number, vw: number, vh: number
-  ): void {
-    // Scenario: Graves of Nihilia - purple grass base with purple paths
-    ctx.fillStyle = '#090216';
-    ctx.fillRect(camX, camY, vw, vh);
-
-    // Purple grass patches (base color)
-    ctx.fillStyle = '#140a2a';
-    const patchSpacingX = WORLD_WIDTH / 10;
-    const patchSpacingY = WORLD_HEIGHT / 8;
-    for (let gi = 0; gi < 10; gi++) {
-      for (let gj = 0; gj < 8; gj++) {
-        const jx = ((gi * 7 + gj * 13) % 60) - 30;
-        const jy = ((gi * 11 + gj * 5) % 40) - 20;
-        const px = patchSpacingX * (gi + 0.5) + jx;
-        const py = patchSpacingY * (gj + 0.5) + jy;
-        const rx = 40 + ((gi * 3 + gj * 7) % 30);
-        const ry = 20 + ((gi * 5 + gj * 11) % 16);
-        ctx.beginPath(); ctx.ellipse(px, py, rx, ry, 0.3, 0, Math.PI * 2); ctx.fill();
-      }
-    }
-
-    // Subtle grass texture: many small blades (deterministic pattern)
-    ctx.strokeStyle = 'rgba(180,120,200,0.08)';
-    ctx.lineWidth = 1;
-    for (let i = 0; i < 300; i++) {
-      const sx = camX + (i * 47 % vw);
-      const sy = camY + ((i * 83) % vh);
-      const bladeH = 4 + (i % 3);
-      ctx.beginPath();
-      ctx.moveTo(sx, sy);
-      ctx.quadraticCurveTo(sx + 1.5, sy - bladeH / 2, sx + 0.5, sy - bladeH);
-      ctx.stroke();
-    }
-
-    // Small highlights with subtle motion
-    ctx.fillStyle = 'rgba(220,200,255,0.03)';
-    for (let i = 0; i < 100; i++) {
-      const seed = i * 9973;
-      const offx = Math.sin((this.time * 0.001) + seed) * 6;
-      const offy = Math.cos((this.time * 0.0015) + seed * 0.7) * 4;
-      const sx = camX + ((i * 53) % vw) + offx;
-      const sy = camY + ((i * 97) % vh) + offy;
-      const r = 0.5 + (i % 2) * 0.6;
-      ctx.beginPath(); ctx.ellipse(sx, sy, r, r * 0.6, 0, 0, Math.PI * 2); ctx.fill();
-    }
-
-    // Moonlight radial lighting
-    const moonX = WORLD_WIDTH / 2 - camX;
-    const moonY = WORLD_HEIGHT / 4 - camY;
-    const grad = ctx.createRadialGradient(moonX, moonY, 30, moonX, moonY, Math.max(vw, vh));
-    grad.addColorStop(0, 'rgba(210,200,255,0.14)');
-    grad.addColorStop(0.4, 'rgba(150,130,200,0.05)');
-    grad.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = grad; ctx.fillRect(camX, camY, vw, vh);
-
-    // Volumetric moonlight rays distributed across the whole visible map area.
-    const t = this.time * 0.001;
-    const beamSpacing = 260;
-    const beamStart = Math.floor((camX - 280) / beamSpacing) * beamSpacing;
-    const beamLimit = camX + vw + 280;
-    ctx.save();
-    ctx.globalCompositeOperation = 'screen';
-    for (let bx = beamStart, i = 0; bx <= beamLimit; bx += beamSpacing, i++) {
-      const seed = (bx / beamSpacing) * 0.91;
-      const sway = Math.sin(t * 0.34 + seed) * 34;
-      const beamStartX = bx + sway;
-      const beamStartY = camY - 160 + Math.cos(t * 0.23 + seed) * 18;
-      const beamEndY = camY + vh + 180;
-      const beamEndX = beamStartX + Math.sin(t * 0.29 + seed * 1.7) * 120;
-      const beamWidth = 72 + (i % 3) * 14 + Math.sin(t * 0.85 + seed) * 8;
-
-      const beamGrad = ctx.createLinearGradient(beamStartX, beamStartY, beamEndX, beamEndY);
-      beamGrad.addColorStop(0, 'rgba(222,214,255,0.13)');
-      beamGrad.addColorStop(0.35, 'rgba(196,178,255,0.08)');
-      beamGrad.addColorStop(1, 'rgba(160,130,220,0)');
-
-      ctx.fillStyle = beamGrad;
-      ctx.beginPath();
-      ctx.moveTo(beamStartX - beamWidth * 0.2, beamStartY);
-      ctx.lineTo(beamStartX + beamWidth * 0.2, beamStartY);
-      ctx.lineTo(beamEndX + beamWidth * 0.75, beamEndY);
-      ctx.lineTo(beamEndX - beamWidth * 0.75, beamEndY);
-      ctx.closePath();
-      ctx.fill();
-    }
-    ctx.restore();
-
-    // Moon subtle circle
-    ctx.beginPath(); ctx.fillStyle = 'rgba(230,230,255,0.85)'; ctx.arc(moonX + 60, moonY - 40, 12, 0, Math.PI * 2); ctx.fill();
-  }
-
-  private drawSataniaGround(
-    ctx: CanvasRenderingContext2D,
-    camX: number, camY: number, vw: number, vh: number
-  ): void {
-    ctx.fillStyle = '#2a0911';
-    ctx.fillRect(camX, camY, vw, vh);
-
-    const patchSpacingX = WORLD_WIDTH / 8;
-    const patchSpacingY = WORLD_HEIGHT / 7;
-    for (let gx = 0; gx < 8; gx++) {
-      for (let gy = 0; gy < 7; gy++) {
-        const x = patchSpacingX * (gx + 0.5) + (((gx * 17 + gy * 13) % 120) - 60);
-        const y = patchSpacingY * (gy + 0.5) + (((gx * 11 + gy * 7) % 90) - 45);
-        const rx = 118 + ((gx * 9 + gy * 5) % 54);
-        const ry = 60 + ((gx * 5 + gy * 3) % 24);
-        const rotation = ((gx + gy) % 5) * 0.22;
-        const stain = ctx.createRadialGradient(x - rx * 0.16, y - ry * 0.12, 0, x, y, rx * 1.04);
-        stain.addColorStop(0, 'rgba(18, 16, 20, 0.86)');
-        stain.addColorStop(0.55, 'rgba(32, 24, 30, 0.66)');
-        stain.addColorStop(1, 'rgba(42, 18, 22, 0)');
-        ctx.fillStyle = stain;
-        ctx.beginPath();
-        ctx.ellipse(x, y, rx, ry, rotation, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = 'rgba(8, 6, 10, 0.52)';
-        ctx.beginPath();
-        ctx.ellipse(x - rx * 0.18, y + ry * 0.08, rx * 0.46, ry * 0.28, rotation - 0.3, 0, Math.PI * 2);
-        ctx.ellipse(x + rx * 0.24, y - ry * 0.04, rx * 0.34, ry * 0.22, rotation + 0.26, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.strokeStyle = 'rgba(86, 34, 42, 0.28)';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.ellipse(x, y, rx * 0.82, ry * 0.7, rotation, 0.15, Math.PI * 1.78);
-        ctx.stroke();
-      }
-    }
-
-    for (let i = 0; i < 18; i++) {
-      const x = 180 + ((i * 197) % (WORLD_WIDTH - 360));
-      const y = 160 + ((i * 127) % (WORLD_HEIGHT - 320));
-      ctx.fillStyle = i % 2 === 0 ? 'rgba(12, 10, 14, 0.64)' : 'rgba(28, 20, 26, 0.54)';
-      ctx.beginPath();
-      ctx.moveTo(x, y + 30);
-      ctx.lineTo(x + 36, y - 6);
-      ctx.lineTo(x + 92, y + 10);
-      ctx.lineTo(x + 144, y - 12);
-      ctx.lineTo(x + 176, y + 34);
-      ctx.lineTo(x + 148, y + 96);
-      ctx.lineTo(x + 88, y + 114);
-      ctx.lineTo(x + 20, y + 90);
-      ctx.closePath();
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(82, 30, 38, 0.28)';
-      ctx.lineWidth = 2;
-      ctx.stroke();
-    }
-
-    ctx.strokeStyle = 'rgba(68, 24, 30, 0.34)';
-    ctx.lineWidth = 3;
-    for (let i = 0; i < 12; i++) {
-      const x = 140 + ((i * 251) % (WORLD_WIDTH - 280));
-      const y = 120 + ((i * 163) % (WORLD_HEIGHT - 240));
-      ctx.beginPath();
-      ctx.moveTo(x, y + 12);
-      ctx.lineTo(x + 48, y - 18);
-      ctx.lineTo(x + 112, y + 6);
-      ctx.lineTo(x + 150, y + 58);
-      ctx.stroke();
-    }
-
-    ctx.strokeStyle = 'rgba(255, 224, 72, 0.22)';
-    ctx.lineWidth = 2;
-    for (let i = 0; i < 28; i++) {
-      const x = 70 + ((i * 139) % (WORLD_WIDTH - 140));
-      const y = 70 + ((i * 179) % (WORLD_HEIGHT - 140));
-      ctx.beginPath();
-      ctx.moveTo(x, y);
-      ctx.lineTo(x + 14, y + 6);
-      ctx.lineTo(x + 8, y + 16);
-      ctx.stroke();
-    }
-
-    ctx.save();
-    ctx.globalCompositeOperation = 'screen';
-    for (let i = 0; i < 7; i++) {
-      const fx = camX + ((i * 233) % Math.max(1, vw + 300)) - 100;
-      const fy = camY + ((i * 311) % Math.max(1, vh + 220)) - 80;
-      const fire = ctx.createRadialGradient(fx, fy, 0, fx, fy, 54);
-      fire.addColorStop(0, 'rgba(255, 84, 232, 0.32)');
-      fire.addColorStop(0.42, 'rgba(186, 36, 132, 0.18)');
-      fire.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = fire;
-      ctx.fillRect(fx - 58, fy - 58, 116, 116);
-    }
-    ctx.restore();
-  }
-
-  private drawBloodTempleGround(
-    ctx: CanvasRenderingContext2D,
-    camX: number, camY: number, vw: number, vh: number
-  ): void {
-    ctx.fillStyle = '#1a0a08';
-    ctx.fillRect(camX, camY, vw, vh);
-
-    ctx.fillStyle = '#c91d11';
-    ctx.fillRect(camX, camY, 340, vh);
-    ctx.fillRect(camX + vw - 340, camY, 340, vh);
-
-    const tile = 92;
-    for (let y = Math.floor(camY / tile) * tile; y < camY + vh + tile; y += tile) {
-      for (let x = Math.floor(camX / tile) * tile; x < camX + vw + tile; x += tile) {
-        const distFromCenter = Math.abs((x + tile * 0.5) - WORLD_WIDTH / 2);
-        if (distFromCenter > 1020) continue;
-        const alt = ((((x / tile) | 0) + ((y / tile) | 0)) & 1) === 0;
-        ctx.fillStyle = alt ? 'rgba(36,34,36,0.92)' : 'rgba(70,54,52,0.86)';
-        ctx.fillRect(x, y, tile - 4, tile - 4);
-      }
-    }
-
-    ctx.fillStyle = 'rgba(12, 10, 12, 0.94)';
-    ctx.fillRect(WORLD_WIDTH / 2 - 420, camY, 840, vh);
-
-    ctx.strokeStyle = 'rgba(236, 214, 186, 0.16)';
-    ctx.lineWidth = 5;
-    ctx.strokeRect(WORLD_WIDTH / 2 - 438, 240, 876, WORLD_HEIGHT - 480);
-
-    ctx.save();
-    ctx.globalCompositeOperation = 'screen';
-    const lavaGlow = ctx.createLinearGradient(camX, 0, camX + vw, 0);
-    lavaGlow.addColorStop(0, 'rgba(255, 88, 44, 0.16)');
-    lavaGlow.addColorStop(0.18, 'rgba(255, 164, 92, 0.04)');
-    lavaGlow.addColorStop(0.82, 'rgba(255, 164, 92, 0.04)');
-    lavaGlow.addColorStop(1, 'rgba(255, 88, 44, 0.16)');
-    ctx.fillStyle = lavaGlow;
-    ctx.fillRect(camX, camY, vw, vh);
-    ctx.restore();
-
-    ctx.strokeStyle = 'rgba(255, 126, 78, 0.14)';
-    ctx.lineWidth = 2;
-    for (let i = 0; i < 12; i++) {
-      const y = 260 + i * 160;
-      ctx.beginPath();
-      ctx.moveTo(WORLD_WIDTH / 2 - 460, y);
-      ctx.lineTo(WORLD_WIDTH / 2 + 460, y);
-      ctx.stroke();
-    }
-  }
-
-  private drawCloisterGround(
-    ctx: CanvasRenderingContext2D,
-    camX: number, camY: number, vw: number, vh: number
-  ): void {
-    ctx.fillStyle = '#090f18';
-    ctx.fillRect(camX, camY, vw, vh);
-
-    const blockW = 160;
-    const blockH = 128;
-    for (let y = Math.floor(camY / blockH) * blockH; y < camY + vh + blockH; y += blockH) {
-      for (let x = Math.floor(camX / blockW) * blockW; x < camX + vw + blockW; x += blockW) {
-        const stripe = Math.abs((((x / blockW) | 0) + ((y / blockH) | 0)) % 2);
-        ctx.fillStyle = stripe ? 'rgba(44,58,80,0.32)' : 'rgba(24,34,50,0.28)';
-        ctx.fillRect(x, y, blockW - 4, blockH - 4);
-      }
-    }
-
-    ctx.strokeStyle = 'rgba(142, 180, 214, 0.1)';
-    ctx.lineWidth = 2;
-    for (let x = Math.floor(camX / blockW) * blockW; x < camX + vw + blockW; x += blockW) {
-      ctx.beginPath();
-      ctx.moveTo(x, camY);
-      ctx.lineTo(x, camY + vh);
-      ctx.stroke();
-    }
-    for (let y = Math.floor(camY / blockH) * blockH; y < camY + vh + blockH; y += blockH) {
-      ctx.beginPath();
-      ctx.moveTo(camX, y);
-      ctx.lineTo(camX + vw, y);
-      ctx.stroke();
-    }
-
-    ctx.strokeStyle = 'rgba(210, 232, 255, 0.07)';
-    ctx.lineWidth = 1.4;
-    const aisleXs = [WORLD_WIDTH * 0.25, WORLD_WIDTH * 0.5, WORLD_WIDTH * 0.75];
-    for (const aisleX of aisleXs) {
-      ctx.beginPath();
-      ctx.moveTo(aisleX, camY);
-      ctx.lineTo(aisleX, camY + vh);
-      ctx.stroke();
-    }
-
-    const windowBeamSpacing = 360;
-    ctx.save();
-    ctx.globalCompositeOperation = 'screen';
-    for (let bx = Math.floor((camX - 200) / windowBeamSpacing) * windowBeamSpacing; bx < camX + vw + 220; bx += windowBeamSpacing) {
-      const beamGrad = ctx.createLinearGradient(bx, camY, bx + 140, camY + vh);
-      beamGrad.addColorStop(0, 'rgba(170,214,255,0.14)');
-      beamGrad.addColorStop(0.35, 'rgba(120,172,226,0.08)');
-      beamGrad.addColorStop(1, 'rgba(90,132,184,0)');
-      ctx.fillStyle = beamGrad;
-      ctx.beginPath();
-      ctx.moveTo(bx, camY - 40);
-      ctx.lineTo(bx + 52, camY - 40);
-      ctx.lineTo(bx + 220, camY + vh + 60);
-      ctx.lineTo(bx + 96, camY + vh + 60);
-      ctx.closePath();
-      ctx.fill();
-    }
-    ctx.restore();
-
-    ctx.fillStyle = 'rgba(214,236,255,0.06)';
-    for (let i = 0; i < 80; i++) {
-      const seed = i * 31.7;
-      const x = camX + ((i * 137) % Math.max(1, vw));
-      const y = camY + ((i * 193) % Math.max(1, vh));
-      const r = 0.8 + (i % 3) * 0.4;
-      ctx.beginPath();
-      ctx.arc(x + Math.sin(this.time * 0.001 + seed) * 2, y, r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-
-  private drawMireGround(
-    ctx: CanvasRenderingContext2D,
-    camX: number, camY: number, vw: number, vh: number
-  ): void {
-    ctx.fillStyle = '#09120d';
-    ctx.fillRect(camX, camY, vw, vh);
-
-    ctx.fillStyle = '#102018';
-    const patchSpacingX = WORLD_WIDTH / 9;
-    const patchSpacingY = WORLD_HEIGHT / 7;
-    for (let gi = 0; gi < 9; gi++) {
-      for (let gj = 0; gj < 7; gj++) {
-        const jx = ((gi * 13 + gj * 17) % 84) - 42;
-        const jy = ((gi * 7 + gj * 11) % 56) - 28;
-        const px = patchSpacingX * (gi + 0.5) + jx;
-        const py = patchSpacingY * (gj + 0.5) + jy;
-        const rx = 80 + ((gi * 5 + gj * 9) % 54);
-        const ry = 26 + ((gi * 3 + gj * 4) % 18);
-        ctx.beginPath();
-        ctx.ellipse(px, py, rx, ry, ((gi + gj) % 5) * 0.12, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-
-    ctx.strokeStyle = 'rgba(52, 92, 64, 0.28)';
-    ctx.lineWidth = 3;
-    for (let i = 0; i < 18; i++) {
-      const baseY = camY + ((i * 143) % Math.max(1, vh + 120)) - 60;
-      const startX = camX - 120 + ((i * 177) % 220);
-      ctx.beginPath();
-      ctx.moveTo(startX, baseY);
-      ctx.bezierCurveTo(
-        startX + vw * 0.28,
-        baseY + Math.sin(i + this.time * 0.0005) * 70,
-        startX + vw * 0.62,
-        baseY - Math.cos(i * 0.4 + this.time * 0.0006) * 90,
-        startX + vw + 180,
-        baseY + Math.sin(i * 0.6) * 60
-      );
-      ctx.stroke();
-    }
-
-    ctx.fillStyle = 'rgba(176, 222, 156, 0.05)';
-    for (let i = 0; i < 120; i++) {
-      const seed = i * 19.4;
-      const x = camX + ((i * 89) % Math.max(1, vw));
-      const y = camY + ((i * 149) % Math.max(1, vh));
-      const drift = Math.sin(this.time * 0.0012 + seed) * 3;
-      ctx.beginPath();
-      ctx.ellipse(x, y + drift, 1.3 + (i % 2), 0.8 + (i % 3) * 0.2, seed, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    ctx.save();
-    ctx.globalCompositeOperation = 'screen';
-    const haze = ctx.createRadialGradient(camX + vw * 0.5, camY + vh * 0.48, 30, camX + vw * 0.5, camY + vh * 0.48, Math.max(vw, vh) * 0.72);
-    haze.addColorStop(0, 'rgba(92, 126, 88, 0.08)');
-    haze.addColorStop(0.6, 'rgba(60, 94, 68, 0.04)');
-    haze.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = haze;
-    ctx.fillRect(camX, camY, vw, vh);
     ctx.restore();
   }
 
@@ -1763,6 +1102,7 @@ export class GameRenderer {
 
     for (const t of this.telegraphs) {
       const sourceType = this.interpolatedEnemies.get(t.enemyId)?.type;
+      const accent = sourceType && ENEMY_SPRITES[sourceType]?.accent;
       const lifeMs = Math.max(1, t.expiresAtMs - t.createdAtMs);
       const elapsed = Math.max(0, now - t.createdAtMs);
       const remaining = Math.max(0, t.expiresAtMs - now);
@@ -1770,7 +1110,7 @@ export class GameRenderer {
       const fade = Math.max(0.1, Math.min(0.9, remaining / lifeMs + 0.1));
       const seed = t.id && t.id.length > 0 ? t.id.charCodeAt(0) : 0;
       const pulse = 0.5 + Math.sin(now * 0.006 + (seed % 17)) * 0.5;
-      const baseAlpha = 0.1 + fade * 0.4;
+      const baseAlpha = 0.5;
 
       const strokeColor = sourceType === 'skeleton'
         ? `rgba(234,222,198,${Math.max(0.42, 0.52 + fade * 0.35).toFixed(3)})`
@@ -1778,7 +1118,7 @@ export class GameRenderer {
           ? `rgba(142,230,132,${Math.max(0.38, 0.5 + fade * 0.32).toFixed(3)})`
           : sourceType === 'gravekeeper'
             ? `rgba(212,178,126,${Math.max(0.36, 0.48 + fade * 0.3).toFixed(3)})`
-            : `rgba(255,138,170,${Math.max(0.35, 0.5 + fade * 0.4).toFixed(3)})`;
+            : `rgba(${accent ?? '255,138,170'},${Math.max(0.35, 0.5 + fade * 0.4).toFixed(3)})`;
 
       const fillColor = sourceType === 'skeleton'
         ? `rgba(255,248,226,${(0.06 + pulse * 0.07).toFixed(3)})`
@@ -1786,10 +1126,10 @@ export class GameRenderer {
           ? `rgba(94,150,78,${(0.07 + pulse * 0.1).toFixed(3)})`
           : sourceType === 'gravekeeper'
             ? `rgba(140,100,62,${(0.08 + pulse * 0.09).toFixed(3)})`
-            : `rgba(255,60,88,${(0.08 + pulse * 0.08).toFixed(3)})`;
+            : `rgba(${accent ?? '255,60,88'},${(0.08 + pulse * 0.08).toFixed(3)})`;
 
       // Quick cull
-      const radius = t.radius || t.width || 120;
+      const radius = Math.max(t.radius ?? 0, t.length ?? 0, t.width ?? 0, 120);
       if (t.x + radius < minX || t.x - radius > maxX || t.y + radius < minY || t.y - radius > maxY) continue;
 
       ctx.save();
@@ -1847,7 +1187,7 @@ export class GameRenderer {
         }
       } else if (t.shape === 'cone') {
         const len = Math.max(60, t.length || 260);
-        const arc = Math.max(0.3, t.arc || Math.PI / 2.2);
+        const arc = (t.arc ?? 80) * Math.PI / 180;
         const ang = t.angle ?? 0;
         const start = ang - arc / 2;
         const end = ang + arc / 2;
@@ -1882,9 +1222,8 @@ export class GameRenderer {
         ctx.translate(t.x, t.y);
         ctx.rotate(ang);
         ctx.beginPath();
-        const startsAtCaster = sourceType === 'skeleton' || sourceType === 'gravekeeper';
-        const lineStart = startsAtCaster ? 0 : -len * 0.1;
-        const lineEnd = startsAtCaster ? len : len * 0.9;
+        const lineStart = 0;
+        const lineEnd = len;
         ctx.rect(lineStart, -width / 2, lineEnd - lineStart, width);
         ctx.fill();
         ctx.stroke();
@@ -2213,528 +1552,12 @@ export class GameRenderer {
 
   // (grid helper removed — unused in runtime)
 
-  private drawObstacle(ctx: CanvasRenderingContext2D, obs: Obstacle): void {
-    const { x, y, type } = obs;
-    ctx.save(); ctx.translate(x, y);
-    ctx.save(); ctx.scale(SPRITE_SCALE, SPRITE_SCALE);
-    if (type === 'tomb') this.drawTomb(ctx);
-    else if (type === 'dead_tree') this.drawDeadTree(ctx, obs);
-    else if (type === 'bone_throne') this.drawBoneThrone(ctx);
-    else if (type === 'bone_mast') this.drawBoneMast(ctx);
-    else if (type === 'blood_fountain') this.drawBloodFountain(ctx);
-    else if (type === 'mutant_tree') this.drawMutantTree(ctx);
-    else if (type === 'planter') this.drawPlanter(ctx, obs);
-    else if (type === 'thorn_coral') this.drawThornCoral(ctx, obs);
-    else if (type === 'void_disc') this.drawVoidDisc(ctx, obs);
-    else if (type === 'lake') this.drawLake(ctx, obs);
-    else { if (type === 'bush') this.drawBush(ctx, obs); else this.drawDryBranch(ctx, obs); }
-    ctx.restore(); ctx.restore();
-  }
-
-  private drawBoneThrone(ctx: CanvasRenderingContext2D): void {
-    ctx.fillStyle = 'rgba(0,0,0,0.38)'; ctx.beginPath(); ctx.ellipse(3, 22, 24, 7, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#d4c6b2'; ctx.fillRect(-18, 4, 36, 12);
-    ctx.fillRect(-10, -20, 20, 26);
-    ctx.beginPath(); ctx.moveTo(-18, 4); ctx.lineTo(-28, -10); ctx.lineTo(-18, -12); ctx.closePath(); ctx.fill();
-    ctx.beginPath(); ctx.moveTo(18, 4); ctx.lineTo(28, -10); ctx.lineTo(18, -12); ctx.closePath(); ctx.fill();
-    ctx.beginPath(); ctx.moveTo(-8, -20); ctx.lineTo(0, -34); ctx.lineTo(8, -20); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = '#8a1a17'; ctx.fillRect(-8, 7, 16, 7);
-    ctx.fillRect(-5, -8, 10, 8);
-    ctx.strokeStyle = '#5e544c'; ctx.lineWidth = 1.4; ctx.strokeRect(-18, 4, 36, 12); ctx.strokeRect(-10, -20, 20, 26);
-    ctx.beginPath(); ctx.moveTo(-18, 4); ctx.lineTo(-28, -10); ctx.lineTo(-18, -12); ctx.closePath(); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(18, 4); ctx.lineTo(28, -10); ctx.lineTo(18, -12); ctx.closePath(); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(-8, -20); ctx.lineTo(0, -34); ctx.lineTo(8, -20); ctx.closePath(); ctx.stroke();
-  }
-
-  private drawBoneMast(ctx: CanvasRenderingContext2D): void {
-    ctx.fillStyle = 'rgba(0,0,0,0.34)'; ctx.beginPath(); ctx.ellipse(2, 28, 14, 5, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = '#d8c9b4'; ctx.lineCap = 'round'; ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(0, 26); ctx.lineTo(0, -28); ctx.stroke();
-    ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(-12, 8); ctx.lineTo(12, 8); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(-10, -8); ctx.lineTo(10, -8); ctx.stroke();
-    ctx.strokeStyle = '#8d7b67'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(-12, 8); ctx.lineTo(12, 8); ctx.moveTo(-10, -8); ctx.lineTo(10, -8); ctx.stroke();
-    ctx.fillStyle = '#7d1518'; ctx.beginPath(); ctx.moveTo(3, -24); ctx.lineTo(18, -16); ctx.lineTo(3, -8); ctx.closePath(); ctx.fill();
-    ctx.beginPath(); ctx.moveTo(3, -4); ctx.lineTo(16, 4); ctx.lineTo(3, 10); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = '#cdbda7'; ctx.beginPath(); ctx.arc(0, -31, 6, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#5f1111'; ctx.beginPath(); ctx.arc(-2, -32, 1.1, 0, Math.PI * 2); ctx.fill(); ctx.beginPath(); ctx.arc(2, -32, 1.1, 0, Math.PI * 2); ctx.fill();
-    ctx.lineCap = 'butt';
-  }
-
-  private drawBloodFountain(ctx: CanvasRenderingContext2D): void {
-    const t = this.time * 0.0035;
-    const streamSway = Math.sin(t) * 1.8;
-    const streamWidth = 6 + Math.sin(t * 1.4) * 1.1;
-    ctx.fillStyle = 'rgba(0,0,0,0.4)'; ctx.beginPath(); ctx.ellipse(2, 24, 20, 8, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#433838'; ctx.beginPath(); ctx.ellipse(0, 10, 18, 10, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillRect(-6, -10, 12, 22);
-    ctx.beginPath(); ctx.ellipse(0, -10, 11, 7, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#9b161d'; ctx.beginPath(); ctx.ellipse(0, 8, 13 + Math.sin(t * 1.3) * 1.4, 6 + Math.cos(t * 1.1) * 0.8, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillRect(-streamWidth * 0.5, -14, streamWidth, 26);
-    ctx.beginPath(); ctx.moveTo(0, -26); ctx.bezierCurveTo(6 + streamSway, -16, 7 - streamSway, -4, 0, 7); ctx.bezierCurveTo(-7 - streamSway, -4, -6 + streamSway, -16, 0, -26); ctx.fill();
-    ctx.strokeStyle = 'rgba(255,134,134,0.4)'; ctx.lineWidth = 1.2;
-    ctx.beginPath(); ctx.moveTo(-1, -20); ctx.bezierCurveTo(2 + streamSway * 0.4, -13, 2 - streamSway * 0.4, -3, -1, 5); ctx.stroke();
-    ctx.fillStyle = 'rgba(255,120,120,0.45)';
-    for (let i = 0; i < 4; i++) {
-      const phase = t * 1.8 + i * 1.2;
-      const bubbleX = Math.sin(phase) * (4 + i * 0.5);
-      const bubbleY = 6 + Math.cos(phase * 1.1) * 4 - i * 5;
-      const bubbleR = 1.6 + ((i + 1) % 2) * 0.7;
-      ctx.beginPath(); ctx.arc(bubbleX, bubbleY, bubbleR, 0, Math.PI * 2); ctx.fill();
-    }
-    ctx.fillStyle = 'rgba(255,195,195,0.45)'; ctx.beginPath(); ctx.ellipse(-3, -10, 2, 5, -0.2, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = '#d8c8b3'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.ellipse(0, 10, 18, 10, 0, 0, Math.PI * 2); ctx.stroke();
-    ctx.strokeRect(-6, -10, 12, 22);
-    ctx.beginPath(); ctx.ellipse(0, -10, 11, 7, 0, 0, Math.PI * 2); ctx.stroke();
-  }
-
-  private drawMutantTree(ctx: CanvasRenderingContext2D): void {
-    const t = this.time * 0.003;
-    const pulse = Math.sin(t) * 0.08;
-    ctx.fillStyle = 'rgba(0,0,0,0.42)'; ctx.beginPath(); ctx.ellipse(4, 34, 30, 10, 0, 0, Math.PI * 2); ctx.fill();
-    if (this.currentMapId === 'crypt') {
-      const puddle = ctx.createRadialGradient(0, 26, 4, 0, 28, 30);
-      puddle.addColorStop(0, 'rgba(22, 18, 28, 0.92)');
-      puddle.addColorStop(0.58, 'rgba(12, 10, 16, 0.86)');
-      puddle.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = puddle;
-      ctx.beginPath(); ctx.ellipse(0, 28, 24 + Math.sin(t * 0.9) * 2.2, 9 + Math.cos(t * 1.1) * 1.2, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = 'rgba(86, 74, 104, 0.34)';
-      for (let i = 0; i < 5; i++) {
-        const phase = t * 1.8 + i * 0.95;
-        ctx.beginPath();
-        ctx.arc(-12 + i * 6 + Math.sin(phase) * 1.5, 28 + Math.cos(phase * 1.2) * 2, 1.6 + (i % 2) * 0.8, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    } else {
-      ctx.fillStyle = '#731419'; ctx.beginPath(); ctx.ellipse(0, 28, 22 + Math.sin(t * 0.9) * 2, 8 + Math.cos(t * 1.1), 0, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = 'rgba(255,125,125,0.34)';
-      for (let i = 0; i < 5; i++) {
-        const phase = t * 1.6 + i * 0.85;
-        ctx.beginPath(); ctx.arc(-12 + i * 6 + Math.sin(phase) * 1.5, 28 + Math.cos(phase * 1.2) * 2, 1.7 + (i % 2) * 0.9, 0, Math.PI * 2); ctx.fill();
-      }
-    }
-    ctx.strokeStyle = '#2f1729'; ctx.lineCap = 'round'; ctx.lineWidth = 11;
-    ctx.beginPath(); ctx.moveTo(0, 30); ctx.lineTo(-2, -24); ctx.stroke();
-    ctx.lineWidth = 8;
-    ctx.beginPath(); ctx.moveTo(-1, -6); ctx.lineTo(-30, -34); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(1, -12); ctx.lineTo(30, -42); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(-2, -20); ctx.lineTo(-18, -54); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(3, -24); ctx.lineTo(18, -60); ctx.stroke();
-    ctx.fillStyle = '#6c2a82';
-    ctx.beginPath(); ctx.ellipse(-26, -42, 18 + pulse * 10, 16 + pulse * 6, -0.2, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.ellipse(22, -48, 20 - pulse * 8, 18 + pulse * 5, 0.18, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.ellipse(-6, -58, 24 + pulse * 11, 19 + pulse * 5, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.ellipse(8, -28, 18 + pulse * 7, 14 + pulse * 4, 0.14, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#b44cff';
-    ctx.beginPath(); ctx.ellipse(-22, -46, 9, 7, -0.2, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.ellipse(26, -50, 10, 8, 0.2, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.ellipse(-2, -60, 12, 8, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#ff5ca8';
-    ctx.beginPath(); ctx.ellipse(-12, -32, 5, 11, -0.4, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.ellipse(14, -38, 5, 12, 0.35, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = 'rgba(235,176,255,0.5)'; ctx.lineWidth = 1.4;
-    ctx.beginPath(); ctx.moveTo(-30, -42); ctx.lineTo(-40, -50); ctx.moveTo(24, -48); ctx.lineTo(36, -56); ctx.moveTo(-6, -58); ctx.lineTo(-4, -72); ctx.stroke();
-    ctx.lineCap = 'butt';
-  }
-
-  private drawPlanter(ctx: CanvasRenderingContext2D, obs: Obstacle): void {
-    const seed = (((obs.x | 0) * 92821) ^ ((obs.y | 0) * 68917) ^ ((obs.id || 0) * 1237)) >>> 0;
-    const t = this.time * 0.0026 + (seed % 13) * 0.15;
-    const drift = Math.sin(t * 0.9) * 1.6;
-    ctx.fillStyle = 'rgba(0,0,0,0.32)'; ctx.beginPath(); ctx.ellipse(0, 20, 34, 9, 0, 0, Math.PI * 2); ctx.fill();
-
-    const slabs = [
-      { ox: -12, oy: 2, w: 34, h: 18 },
-      { ox: 16, oy: -3, w: 40, h: 20 },
-      { ox: -2, oy: -12, w: 32, h: 18 },
-    ];
-    for (let i = 0; i < slabs.length; i++) {
-      const slab = slabs[i];
-      ctx.save();
-      ctx.translate(slab.ox, slab.oy);
-      ctx.fillStyle = i === 1 ? '#716d67' : '#5e5a57';
-      ctx.beginPath();
-      ctx.moveTo(-slab.w, 2);
-      ctx.lineTo(-slab.w + 10, -slab.h + 2);
-      ctx.lineTo(slab.w - 8, -slab.h - 2);
-      ctx.lineTo(slab.w + 8, -4);
-      ctx.lineTo(slab.w - 4, slab.h - 4);
-      ctx.lineTo(-slab.w + 6, slab.h);
-      ctx.closePath();
-      ctx.fill();
-      ctx.strokeStyle = '#312d30'; ctx.lineWidth = 1.6; ctx.stroke();
-
-      ctx.fillStyle = i === 1 ? '#648787' : '#557776';
-      ctx.beginPath();
-      ctx.moveTo(-slab.w + 6, -2);
-      ctx.lineTo(-slab.w + 14, -slab.h + 4);
-      ctx.lineTo(slab.w - 12, -slab.h + 1);
-      ctx.lineTo(slab.w - 2, -6);
-      ctx.lineTo(slab.w - 10, slab.h - 9);
-      ctx.lineTo(-slab.w + 10, slab.h - 7);
-      ctx.closePath();
-      ctx.fill();
-
-      ctx.strokeStyle = 'rgba(132, 209, 191, 0.45)'; ctx.lineWidth = 1;
-      for (let line = 0; line < 4; line++) {
-        const y = -slab.h + 7 + line * 6;
-        ctx.beginPath();
-        ctx.moveTo(-slab.w + 16, y);
-        ctx.lineTo(slab.w - 14, y + Math.sin(t + i + line * 0.6) * 1.4);
-        ctx.stroke();
-      }
-      ctx.restore();
-    }
-
-    const clusters = [
-      { x: -24, y: -8, stems: 5 },
-      { x: -8, y: -14, stems: 6 },
-      { x: 12, y: -10, stems: 5 },
-      { x: 28, y: -18, stems: 4 },
-    ];
-    for (let i = 0; i < clusters.length; i++) {
-      const cluster = clusters[i];
-      for (let stem = 0; stem < cluster.stems; stem++) {
-        const phase = t * (1 + stem * 0.06) + i * 0.8 + stem * 0.4;
-        const sx = cluster.x + stem * 3 - cluster.stems * 1.2;
-        const sy = cluster.y + (stem % 2) * 2;
-        const height = 14 + ((seed + i * 17 + stem * 13) % 10);
-        const bend = Math.sin(phase) * (2.2 + stem * 0.1) + drift * 0.35;
-        ctx.strokeStyle = stem % 2 === 0 ? '#8e4d12' : '#b66716';
-        ctx.lineWidth = stem % 3 === 0 ? 2.2 : 1.7;
-        ctx.beginPath();
-        ctx.moveTo(sx, sy);
-        ctx.quadraticCurveTo(sx + bend * 0.4, sy - height * 0.55, sx + bend, sy - height);
-        ctx.stroke();
-
-        ctx.strokeStyle = '#5a982f';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(sx, sy - 5);
-        ctx.lineTo(sx - 4, sy - 10 - Math.sin(phase) * 1.2);
-        ctx.moveTo(sx + 1, sy - 8);
-        ctx.lineTo(sx + 5, sy - 13 + Math.cos(phase) * 1.2);
-        ctx.stroke();
-      }
-    }
-
-    ctx.fillStyle = 'rgba(161, 255, 231, 0.16)';
-    ctx.beginPath(); ctx.ellipse(0, -8, 38, 12, -0.1, 0, Math.PI * 2); ctx.fill();
-  }
-
-  private drawThornCoral(ctx: CanvasRenderingContext2D, obs: Obstacle): void {
-    const seed = (((obs.x | 0) * 37199) ^ ((obs.y | 0) * 18493) ^ ((obs.id || 0) * 2707)) >>> 0;
-    const t = this.time * 0.0027 + (seed % 17) * 0.1;
-    ctx.fillStyle = 'rgba(0,0,0,0.26)'; ctx.beginPath(); ctx.ellipse(0, 10, 16, 6, 0, 0, Math.PI * 2); ctx.fill();
-    for (let i = 0; i < 6; i++) {
-      const baseX = -11 + i * 4;
-      const h = 16 + ((seed + i * 19) % 12);
-      const bend = Math.sin(t + i * 0.7) * 3.5;
-      ctx.strokeStyle = i % 2 === 0 ? '#8b4020' : '#c7681b';
-      ctx.lineWidth = i % 3 === 0 ? 2.4 : 1.8;
-      ctx.beginPath();
-      ctx.moveTo(baseX, 8);
-      ctx.quadraticCurveTo(baseX + bend * 0.4, 0, baseX + bend, -h);
-      ctx.stroke();
-      ctx.strokeStyle = '#d48b32';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(baseX + bend * 0.2, -h * 0.55);
-      ctx.lineTo(baseX + bend - 4, -h * 0.62);
-      ctx.moveTo(baseX + bend * 0.1, -h * 0.7);
-      ctx.lineTo(baseX + bend + 5, -h * 0.77);
-      ctx.stroke();
-    }
-  }
-
-  private drawVoidDisc(ctx: CanvasRenderingContext2D, obs: Obstacle): void {
-    const t = this.time * 0.0024 + (obs.id % 11) * 0.2;
-    ctx.fillStyle = 'rgba(0,0,0,0.34)'; ctx.beginPath(); ctx.ellipse(0, 14, 14, 5, 0, 0, Math.PI * 2); ctx.fill();
-    const outer = ctx.createRadialGradient(0, -1, 2, 0, -1, 18);
-    outer.addColorStop(0, '#5e6a70');
-    outer.addColorStop(0.52, '#2f3941');
-    outer.addColorStop(1, '#14161a');
-    ctx.fillStyle = outer;
-    ctx.beginPath(); ctx.arc(0, 0, 17, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = 'rgba(132, 156, 170, 0.45)'; ctx.lineWidth = 1.1;
-    for (let i = 0; i < 3; i++) {
-      const r = 5 + i * 4 + Math.sin(t + i) * 0.4;
-      ctx.beginPath(); ctx.arc(0, -1, r, 0, Math.PI * 2); ctx.stroke();
-    }
-    ctx.strokeStyle = 'rgba(72, 92, 101, 0.6)'; ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.moveTo(0, -13); ctx.lineTo(0, 11); ctx.moveTo(-13, -1); ctx.lineTo(13, -1); ctx.stroke();
-  }
-
-  private drawTomb(ctx: CanvasRenderingContext2D): void {
-    if (this.currentMapId === 'ossuary') {
-      ctx.fillStyle = 'rgba(0,0,0,0.42)'; ctx.beginPath(); ctx.ellipse(2, 22, 18, 5, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#2f2c2d'; ctx.fillRect(-14, -10, 28, 30);
-      ctx.beginPath(); ctx.arc(0, -10, 14, Math.PI, 0); ctx.fill();
-      ctx.strokeStyle = '#a89e90'; ctx.lineWidth = 1.5; ctx.strokeRect(-14, -10, 28, 30); ctx.beginPath(); ctx.arc(0, -10, 14, Math.PI, 0); ctx.stroke();
-      ctx.fillStyle = '#ad2016'; ctx.fillRect(-10, 3, 20, 12);
-      return;
-    }
-    if (this.currentMapId === 'crypt') {
-      const t = this.time * 0.0026;
-      const ooze = Math.sin(t) * 1.2;
-      ctx.fillStyle = 'rgba(0,0,0,0.34)'; ctx.beginPath(); ctx.ellipse(0, 20, 24, 7, 0, 0, Math.PI * 2); ctx.fill();
-
-      const slabs = [
-        { ox: -10, oy: 1, w: 22, h: 12 },
-        { ox: 10, oy: -3, w: 24, h: 14 },
-        { ox: -2, oy: -12, w: 20, h: 13 },
-      ];
-      for (let i = 0; i < slabs.length; i++) {
-        const slab = slabs[i];
-        ctx.save();
-        ctx.translate(slab.ox, slab.oy);
-        ctx.rotate((i - 1) * 0.1 + Math.sin(t + i) * 0.03);
-        ctx.fillStyle = i === 1 ? '#4b434f' : '#393541';
-        ctx.beginPath();
-        ctx.moveTo(-slab.w, 2);
-        ctx.lineTo(-slab.w + 7, -slab.h + 2);
-        ctx.lineTo(slab.w - 5, -slab.h - 1);
-        ctx.lineTo(slab.w + 6, -3);
-        ctx.lineTo(slab.w - 2, slab.h - 2);
-        ctx.lineTo(-slab.w + 5, slab.h);
-        ctx.closePath();
-        ctx.fill();
-        ctx.strokeStyle = '#18141d'; ctx.lineWidth = 1.4; ctx.stroke();
-        ctx.restore();
-      }
-
-      ctx.fillStyle = 'rgba(96, 70, 118, 0.18)';
-      ctx.beginPath(); ctx.ellipse(0, -6, 28, 10, -0.08, 0, Math.PI * 2); ctx.fill();
-
-      const stalks = [-18, -9, 1, 11, 20];
-      for (let i = 0; i < stalks.length; i++) {
-        const sx = stalks[i];
-        const bend = Math.sin(t * 1.3 + i * 0.8) * 2.4;
-        const height = 18 + (i % 3) * 4;
-        ctx.strokeStyle = i % 2 === 0 ? '#543864' : '#7a4d91';
-        ctx.lineWidth = 1.8;
-        ctx.beginPath();
-        ctx.moveTo(sx, 2);
-        ctx.quadraticCurveTo(sx + bend * 0.4, -height * 0.45, sx + bend, -height);
-        ctx.stroke();
-
-        ctx.fillStyle = i % 2 === 0 ? '#9f59d1' : '#c57dff';
-        ctx.beginPath(); ctx.ellipse(sx + bend, -height, 3.2, 6.5, bend * 0.08, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = 'rgba(245, 210, 255, 0.25)';
-        ctx.beginPath(); ctx.ellipse(sx + bend - 1, -height - 1, 1.1, 2.2, 0, 0, Math.PI * 2); ctx.fill();
-      }
-
-      ctx.fillStyle = '#120b14';
-      ctx.beginPath(); ctx.ellipse(-6, 15, 11, 4.8, 0.12, 0, Math.PI * 2); ctx.fill();
-      ctx.beginPath(); ctx.ellipse(10, 13 + ooze * 0.2, 9, 4.2, -0.1, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = 'rgba(182, 44, 62, 0.82)';
-      ctx.beginPath(); ctx.arc(-10, 14, 2.3, 0, Math.PI * 2); ctx.fill();
-      ctx.beginPath(); ctx.arc(8, 12 + ooze * 0.15, 2.6, 0, Math.PI * 2); ctx.fill();
-      return;
-    }
-    if (this.currentMapId === 'cloister') {
-      ctx.fillStyle = 'rgba(0,0,0,0.28)'; ctx.beginPath(); ctx.ellipse(2, 22, 16, 5, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#7e8b99'; ctx.fillRect(-14, -10, 28, 30);
-      ctx.beginPath(); ctx.arc(0, -10, 14, Math.PI, 0); ctx.fill();
-      ctx.strokeStyle = '#394655'; ctx.lineWidth = 1.5; ctx.strokeRect(-14, -10, 28, 30); ctx.beginPath(); ctx.arc(0, -10, 14, Math.PI, 0); ctx.stroke();
-      ctx.strokeStyle = '#c1d8ee'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(0, -7); ctx.lineTo(0, 9); ctx.stroke(); ctx.beginPath(); ctx.moveTo(-6, -1); ctx.lineTo(6, -1); ctx.stroke();
-      ctx.fillStyle = 'rgba(118,146,174,0.35)'; ctx.fillRect(-14, 14, 8, 6); ctx.fillRect(6, 8, 8, 5);
-      return;
-    }
-    if (this.currentMapId === 'mire') {
-      ctx.fillStyle = 'rgba(0,0,0,0.38)'; ctx.beginPath(); ctx.ellipse(2, 22, 16, 5, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#586255'; ctx.fillRect(-14, -10, 28, 30);
-      ctx.beginPath(); ctx.arc(0, -10, 14, Math.PI, 0); ctx.fill();
-      ctx.strokeStyle = '#283125'; ctx.lineWidth = 1.5; ctx.strokeRect(-14, -10, 28, 30); ctx.beginPath(); ctx.arc(0, -10, 14, Math.PI, 0); ctx.stroke();
-      ctx.strokeStyle = '#9ab18b'; ctx.lineWidth = 1.6; ctx.beginPath(); ctx.moveTo(-5, -4); ctx.lineTo(4, 8); ctx.stroke();
-      ctx.fillStyle = 'rgba(90,132,74,0.6)'; ctx.fillRect(-14, 14, 10, 6); ctx.fillRect(4, 10, 10, 6);
-      return;
-    }
-    ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.beginPath(); ctx.ellipse(2, 22, 16, 5, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#5c5c5c'; ctx.fillRect(-14, -10, 28, 30);
-    ctx.beginPath(); ctx.arc(0, -10, 14, Math.PI, 0); ctx.fill();
-    ctx.strokeStyle = '#2a2a2a'; ctx.lineWidth = 1.5; ctx.strokeRect(-14, -10, 28, 30); ctx.beginPath(); ctx.arc(0, -10, 14, Math.PI, 0); ctx.stroke();
-    ctx.strokeStyle = '#888'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(0, -6); ctx.lineTo(0, 10); ctx.stroke(); ctx.beginPath(); ctx.moveTo(-6, -1); ctx.lineTo(6, -1); ctx.stroke();
-    ctx.fillStyle = 'rgba(50,120,30,0.5)'; ctx.fillRect(-14, 14, 8, 6); ctx.fillRect(6, 8, 8, 5);
-  }
-
-  private drawDeadTree(ctx: CanvasRenderingContext2D, obs?: Obstacle): void {
-    if (this.currentMapId === 'ossuary') {
-      ctx.fillStyle = 'rgba(0,0,0,0.34)'; ctx.beginPath(); ctx.ellipse(4, 10, 13, 4, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#472016'; ctx.lineCap = 'round'; ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(0, 10); ctx.lineTo(-3, -30); ctx.stroke();
-      ctx.strokeStyle = '#875436'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(-2, -16); ctx.lineTo(-23, -30); ctx.stroke(); ctx.beginPath(); ctx.moveTo(-2, -21); ctx.lineTo(18, -35); ctx.stroke(); ctx.beginPath(); ctx.moveTo(-2, -25); ctx.lineTo(-14, -43); ctx.stroke();
-      ctx.lineCap = 'butt';
-      return;
-    }
-    if (this.currentMapId === 'crypt') {
-      const variant = (obs?.id ?? 0) % 4;
-      const canopyTilt = [-0.18, 0.24, -0.05, 0.16][variant];
-      const trunkPaths = [
-        { start: [0, 10], c1: [-6, -6], c2: [2, -18], end: [-4, -32] },
-        { start: [1, 10], c1: [7, -2], c2: [-1, -16], end: [4, -34] },
-        { start: [-1, 10], c1: [-2, -4], c2: [-8, -18], end: [-1, -33] },
-        { start: [0, 10], c1: [4, -2], c2: [-6, -20], end: [2, -35] },
-      ] as const;
-      const branchSets = [
-        [[-3, -15, -24, -30], [-4, -22, 14, -38], [-5, -26, -16, -46]],
-        [[3, -14, 24, -28], [2, -21, -13, -39], [4, -25, 16, -49]],
-        [[-2, -17, -19, -31], [-1, -23, 21, -33], [-3, -27, -8, -50]],
-        [[2, -13, 20, -24], [1, -20, -22, -37], [3, -26, 18, -43]],
-      ] as const;
-      const thornSets = [
-        [[-22, -31, -29, -39], [12, -36, 20, -44], [-14, -44, -20, -53]],
-        [[24, -28, 32, -35], [-12, -39, -20, -47], [15, -49, 22, -58]],
-        [[-18, -31, -27, -39], [21, -33, 28, -40], [-8, -50, -3, -59]],
-        [[20, -24, 28, -31], [-22, -37, -31, -46], [18, -43, 27, -52]],
-      ] as const;
-
-      ctx.fillStyle = 'rgba(0,0,0,0.32)';
-      ctx.beginPath(); ctx.ellipse(4, 10, 14 + (variant % 2), 4.5, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#130b16'; ctx.lineCap = 'round'; ctx.lineWidth = 6.6;
-      ctx.beginPath();
-      ctx.moveTo(trunkPaths[variant].start[0], trunkPaths[variant].start[1]);
-      ctx.bezierCurveTo(trunkPaths[variant].c1[0], trunkPaths[variant].c1[1], trunkPaths[variant].c2[0], trunkPaths[variant].c2[1], trunkPaths[variant].end[0], trunkPaths[variant].end[1]);
-      ctx.stroke();
-      ctx.strokeStyle = '#5d2a72'; ctx.lineWidth = 4.2;
-      ctx.beginPath();
-      ctx.moveTo(trunkPaths[variant].start[0], trunkPaths[variant].start[1]);
-      ctx.bezierCurveTo(trunkPaths[variant].c1[0], trunkPaths[variant].c1[1], trunkPaths[variant].c2[0], trunkPaths[variant].c2[1], trunkPaths[variant].end[0], trunkPaths[variant].end[1]);
-      ctx.stroke();
-
-      ctx.strokeStyle = '#130b16'; ctx.lineWidth = 4.8;
-      ctx.beginPath();
-      for (const [sx, sy, ex, ey] of branchSets[variant]) {
-        ctx.moveTo(sx, sy);
-        ctx.lineTo(ex, ey);
-      }
-      ctx.stroke();
-      ctx.strokeStyle = '#7b4194'; ctx.lineWidth = 2.8;
-      ctx.beginPath();
-      for (const [sx, sy, ex, ey] of branchSets[variant]) {
-        ctx.moveTo(sx, sy);
-        ctx.lineTo(ex, ey);
-      }
-      ctx.stroke();
-
-      ctx.strokeStyle = '#f2dc58'; ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      for (const [sx, sy, ex, ey] of thornSets[variant]) {
-        ctx.moveTo(sx, sy);
-        ctx.lineTo(ex, ey);
-      }
-      ctx.stroke();
-
-      ctx.strokeStyle = 'rgba(224, 195, 92, 0.32)'; ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(trunkPaths[variant].end[0], trunkPaths[variant].end[1]);
-      ctx.lineTo(trunkPaths[variant].end[0] + canopyTilt * 22, trunkPaths[variant].end[1] - 8);
-      ctx.stroke();
-      ctx.lineCap = 'butt';
-      return;
-    }
-    if (this.currentMapId === 'cloister') {
-      ctx.fillStyle = 'rgba(0,0,0,0.24)'; ctx.beginPath(); ctx.ellipse(4, 10, 12, 4, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#34445a'; ctx.lineCap = 'round'; ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(0, 10); ctx.lineTo(-2, -30); ctx.stroke();
-      ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(-2, -15); ctx.lineTo(-22, -28); ctx.stroke(); ctx.beginPath(); ctx.moveTo(-2, -20); ctx.lineTo(18, -35); ctx.stroke(); ctx.beginPath(); ctx.moveTo(-2, -25); ctx.lineTo(-14, -42); ctx.stroke();
-      ctx.strokeStyle = '#8bb0d4'; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(18, -35); ctx.lineTo(27, -44); ctx.stroke();
-      ctx.lineCap = 'butt';
-      return;
-    }
-    if (this.currentMapId === 'mire') {
-      ctx.fillStyle = 'rgba(0,0,0,0.34)'; ctx.beginPath(); ctx.ellipse(4, 10, 13, 4, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#201c0f'; ctx.lineCap = 'round'; ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(0, 10); ctx.lineTo(-3, -28); ctx.stroke();
-      ctx.strokeStyle = '#31492a'; ctx.lineWidth = 3.5; ctx.beginPath(); ctx.moveTo(-2, -16); ctx.lineTo(-24, -26); ctx.stroke(); ctx.beginPath(); ctx.moveTo(-2, -21); ctx.lineTo(20, -34); ctx.stroke(); ctx.beginPath(); ctx.moveTo(-2, -26); ctx.lineTo(-16, -44); ctx.stroke();
-      ctx.strokeStyle = '#6a8d58'; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(-24, -26); ctx.lineTo(-31, -35); ctx.stroke();
-      ctx.lineCap = 'butt';
-      return;
-    }
-    ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.beginPath(); ctx.ellipse(4, 10, 12, 4, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = '#2d1f0a'; ctx.lineCap = 'round'; ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(0, 10); ctx.lineTo(-2, -30); ctx.stroke();
-    ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(-2, -15); ctx.lineTo(-22, -28); ctx.stroke(); ctx.beginPath(); ctx.moveTo(-2, -20); ctx.lineTo(18, -35); ctx.stroke(); ctx.beginPath(); ctx.moveTo(-2, -25); ctx.lineTo(-14, -42); ctx.stroke();
-    ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(-22, -28); ctx.lineTo(-30, -38); ctx.stroke(); ctx.beginPath(); ctx.moveTo(-22, -28); ctx.lineTo(-18, -38); ctx.stroke(); ctx.beginPath(); ctx.moveTo(18, -35); ctx.lineTo(26, -42); ctx.stroke(); ctx.beginPath(); ctx.moveTo(18, -35); ctx.lineTo(14, -44); ctx.stroke();
-    ctx.lineCap = 'butt';
-  }
-
-  private drawDryBranch(ctx: CanvasRenderingContext2D, obs?: Obstacle): void {
-    if (this.currentMapId === 'ossuary') {
-      ctx.strokeStyle = '#6e3720'; ctx.lineCap = 'round'; ctx.lineWidth = 3.2; ctx.beginPath(); ctx.moveTo(-28, 2); ctx.lineTo(28, -4); ctx.stroke();
-      ctx.strokeStyle = '#dca562'; ctx.lineWidth = 1.3; ctx.beginPath(); ctx.moveTo(-10, 0); ctx.lineTo(-16, -10); ctx.stroke(); ctx.beginPath(); ctx.moveTo(8, -2); ctx.lineTo(14, -12); ctx.stroke(); ctx.beginPath(); ctx.moveTo(18, -3); ctx.lineTo(22, 6); ctx.stroke();
-      ctx.lineCap = 'butt';
-      return;
-    }
-    if (this.currentMapId === 'crypt') {
-      const variant = (obs?.id ?? 0) % 4;
-      const mainCurves = [
-        { start: [-30, 6], c1: [-18, -4], c2: [-6, 1], end1: [4, -8], c3: [12, -15], c4: [22, -10], end2: [30, -2] },
-        { start: [-28, -1], c1: [-16, -10], c2: [-2, -6], end1: [8, 4], c3: [16, 10], c4: [22, 2], end2: [30, 8] },
-        { start: [-30, 2], c1: [-20, 8], c2: [-7, -10], end1: [2, -12], c3: [10, -16], c4: [18, -4], end2: [28, -8] },
-        { start: [-32, 8], c1: [-18, 3], c2: [-10, 9], end1: [0, 0], c3: [10, -9], c4: [20, -15], end2: [32, -10] },
-      ] as const;
-      const spurs = [
-        [[-18, 0, -28, -14], [-4, -4, -10, -18], [8, -10, 20, -24], [18, -8, 29, 8]],
-        [[-16, -5, -25, -18], [-2, 0, 8, -14], [11, 5, 23, -3], [20, 7, 28, 17]],
-        [[-17, 6, -26, 17], [-6, -2, -15, -17], [6, -11, 16, -24], [16, -7, 26, 2]],
-        [[-20, 6, -30, -2], [-8, 8, -12, 21], [4, -1, 14, -15], [17, -12, 26, -24]],
-      ] as const;
-      const thorns = [
-        [[-21, -8, -27, -16], [-7, -11, -12, -19], [10, -16, 15, -24], [20, 0, 28, 5], [2, 2, -1, 12]],
-        [[-19, -13, -26, -21], [4, -9, 10, -18], [15, 2, 24, -2], [22, 11, 29, 16], [-4, 3, -8, 14]],
-        [[-22, 10, -30, 18], [-10, -10, -15, -20], [8, -18, 13, -27], [18, -1, 28, 3], [0, -4, 4, 8]],
-        [[-23, 3, -31, -4], [-11, 14, -16, 23], [8, -7, 14, -17], [19, -18, 27, -28], [2, 4, 0, 15]],
-      ] as const;
-
-      ctx.fillStyle = 'rgba(0,0,0,0.26)'; ctx.beginPath(); ctx.ellipse(0, 8, 22 + (variant % 2), 5, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#180d18'; ctx.lineCap = 'round'; ctx.lineWidth = 6.2;
-      ctx.beginPath();
-      ctx.moveTo(mainCurves[variant].start[0], mainCurves[variant].start[1]);
-      ctx.bezierCurveTo(mainCurves[variant].c1[0], mainCurves[variant].c1[1], mainCurves[variant].c2[0], mainCurves[variant].c2[1], mainCurves[variant].end1[0], mainCurves[variant].end1[1]);
-      ctx.bezierCurveTo(mainCurves[variant].c3[0], mainCurves[variant].c3[1], mainCurves[variant].c4[0], mainCurves[variant].c4[1], mainCurves[variant].end2[0], mainCurves[variant].end2[1]);
-      ctx.stroke();
-      ctx.strokeStyle = '#5d2a72'; ctx.lineWidth = 3.8;
-      ctx.beginPath();
-      ctx.moveTo(mainCurves[variant].start[0], mainCurves[variant].start[1]);
-      ctx.bezierCurveTo(mainCurves[variant].c1[0], mainCurves[variant].c1[1], mainCurves[variant].c2[0], mainCurves[variant].c2[1], mainCurves[variant].end1[0], mainCurves[variant].end1[1]);
-      ctx.bezierCurveTo(mainCurves[variant].c3[0], mainCurves[variant].c3[1], mainCurves[variant].c4[0], mainCurves[variant].c4[1], mainCurves[variant].end2[0], mainCurves[variant].end2[1]);
-      ctx.stroke();
-
-      ctx.strokeStyle = '#160b17'; ctx.lineWidth = 4;
-      ctx.beginPath();
-      for (const [sx, sy, tx, ty] of spurs[variant]) {
-        ctx.moveTo(sx, sy);
-        ctx.lineTo(tx, ty);
-      }
-      ctx.stroke();
-      ctx.strokeStyle = '#6f3b88'; ctx.lineWidth = 2.4;
-      ctx.beginPath();
-      for (const [sx, sy, tx, ty] of spurs[variant]) {
-        ctx.moveTo(sx, sy);
-        ctx.lineTo(tx, ty);
-      }
-      ctx.stroke();
-      ctx.strokeStyle = '#f2dc58'; ctx.lineWidth = 1.8;
-      ctx.beginPath();
-      for (const [sx, sy, tx, ty] of thorns[variant]) {
-        ctx.moveTo(sx, sy);
-        ctx.lineTo(tx, ty);
-      }
-      ctx.stroke();
-      ctx.lineCap = 'butt';
-      return;
-    }
-    if (this.currentMapId === 'cloister') {
-      ctx.strokeStyle = '#51657e'; ctx.lineCap = 'round'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(-28, 2); ctx.lineTo(28, -4); ctx.stroke();
-      ctx.strokeStyle = '#a6c4df'; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(-10, 0); ctx.lineTo(-16, -10); ctx.stroke(); ctx.beginPath(); ctx.moveTo(8, -2); ctx.lineTo(14, -12); ctx.stroke(); ctx.beginPath(); ctx.moveTo(18, -3); ctx.lineTo(22, 6); ctx.stroke();
-      ctx.lineCap = 'butt';
-      return;
-    }
-    if (this.currentMapId === 'mire') {
-      ctx.strokeStyle = '#324728'; ctx.lineCap = 'round'; ctx.lineWidth = 3.2; ctx.beginPath(); ctx.moveTo(-28, 2); ctx.lineTo(28, -4); ctx.stroke();
-      ctx.strokeStyle = '#6b9252'; ctx.lineWidth = 1.3; ctx.beginPath(); ctx.moveTo(-10, 0); ctx.lineTo(-17, -11); ctx.stroke(); ctx.beginPath(); ctx.moveTo(8, -2); ctx.lineTo(16, -12); ctx.stroke(); ctx.beginPath(); ctx.moveTo(18, -3); ctx.lineTo(23, 8); ctx.stroke();
-      ctx.lineCap = 'butt';
-      return;
-    }
-    ctx.strokeStyle = '#3a2808'; ctx.lineCap = 'round'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(-28, 2); ctx.lineTo(28, -4); ctx.stroke();
-    ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(-10, 0); ctx.lineTo(-16, -10); ctx.stroke(); ctx.beginPath(); ctx.moveTo(8, -2); ctx.lineTo(14, -12); ctx.stroke(); ctx.beginPath(); ctx.moveTo(18, -3); ctx.lineTo(22, 6); ctx.stroke();
-    ctx.lineCap = 'butt';
+  private drawObstacle(ctx: CanvasRenderingContext2D, obstacle: Obstacle): void {
+    ctx.save();
+    ctx.translate(obstacle.x, obstacle.y);
+    ctx.scale(SPRITE_SCALE, SPRITE_SCALE);
+    SCENARIO_THEMES[this.currentMapId].props[obstacle.type]?.(ctx, obstacle, this.time);
+    ctx.restore();
   }
 
   private drawEnemy(ctx: CanvasRenderingContext2D, enemy: InterpolatedEnemy): void {
@@ -2764,6 +1587,8 @@ export class GameRenderer {
     if (enemy.type === 'gravekeeper' && isAttacking) bob -= attackPulse * 1.8;
     if (enemy.type === 'thornmaw' && isAttacking) bob -= attackPulse * 1.5;
 
+    const { name, tier } = GetEnemyProfile(enemy.type);
+    const isTall = tier === 'high';
     const facingSign = enemy.facingSign;
     const movementTilt = isDying ? 0 : enemy.tilt;
     const deathDrop = isDying ? deathProgress * (enemy.isBoss ? 18 : 13) : 0;
@@ -2778,7 +1603,14 @@ export class GameRenderer {
     if (movementTilt !== 0 || deathTilt !== 0) ctx.rotate(movementTilt + deathTilt);
     ctx.scale(facingSign * deathStretchX, deathSquashY);
 
-    if (enemy.type === 'skeleton') {
+    const sprite = ENEMY_SPRITES[enemy.type];
+    if (sprite) {
+      ctx.save();
+      const size = enemy.isBoss ? 1.4 : isTall ? 1.35 : 1;
+      ctx.scale(size, size);
+      sprite.Draw(ctx, { time: this.time + enemy.id.length * 911 + Number(enemy.id.split('_')[1]) * 377, isMoving, attackPulse });
+      ctx.restore();
+    } else if (enemy.type === 'skeleton') {
       const shakeX = Math.sin(this.time * 0.023 + x * 0.17) * 0.85;
       const shakeY = Math.cos(this.time * 0.018 + y * 0.12) * 0.65;
       const shakeRot = Math.sin(this.time * 0.025 + x * 0.07) * 0.06;
@@ -3406,8 +2238,8 @@ export class GameRenderer {
 
     if (enemy.isPetrified) {
       const pulse = 0.5 + Math.sin(this.time * 0.012 + (enemy.id.length % 7) * 0.6) * 0.5;
-      const w = enemy.isBoss ? 86 : enemy.type === 'gravekeeper' ? 58 : 48;
-      const h = enemy.isBoss ? 106 : enemy.type === 'gravekeeper' ? 84 : 72;
+      const w = enemy.isBoss ? 86 : isTall ? 58 : 48;
+      const h = enemy.isBoss ? 106 : isTall ? 84 : 72;
       this.drawPetrifyOverlay(ctx, w, h, pulse);
     }
 
@@ -3463,7 +2295,7 @@ export class GameRenderer {
     }
 
     const barWidth = enemy.isBoss ? 70 : 46;
-    const barY = y - (enemy.isBoss ? 64 : enemy.type === 'gravekeeper' ? 46 : 30);
+    const barY = y - (enemy.isBoss ? 64 : isTall ? 46 : 30);
     const hpColor = this.getHealthColor(enemy.health, enemy.maxHealth);
 
     ctx.save();
@@ -3482,12 +2314,11 @@ export class GameRenderer {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
     ctx.fillStyle = 'rgba(0,0,0,0.65)';
-    const label = enemy.isBoss ? 'Gargola' : (enemy.type === 'gravekeeper' ? 'Gravekeeper' : enemy.type === 'skeleton' ? 'Skeleton' : 'Ghoul');
-    const textW = ctx.measureText(label).width;
+    const textW = ctx.measureText(name).width;
     const labelY = barY - 2;
     ctx.fillRect(x - textW / 2 - 3, labelY - 13, textW + 6, 13);
     ctx.fillStyle = hpColor;
-    ctx.fillText(label, x, labelY - 1);
+    ctx.fillText(name, x, labelY - 1);
     ctx.restore();
   }
 

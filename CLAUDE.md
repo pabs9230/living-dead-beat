@@ -34,7 +34,7 @@ cd server && npm run start   # run compiled output (production)
 cd server && npm run lint
 ```
 
-`cd server && npm test` checks movement rules, every hidden ability and enhancement, and the break between waves. Everything else is verified by running the game manually.
+`cd server && npm test` checks movement rules, every hidden ability and enhancement, the break between waves, and every map and enemy attack. Everything else is verified by running the game manually.
 
 ## Architecture
 
@@ -55,7 +55,7 @@ The server broadcasts a filtered `GameState` snapshot every 50ms (20 FPS tick). 
 
 ### Authority & Prediction
 
-The server (`server/src/gameState.ts`, ~3000 lines) is the single source of truth. It validates all movement, resolves all damage, and runs all ability logic. Movement tolerance is ±18 units to account for latency. Dashes and respawns bump `Player.moveEpoch`; the client echoes it in `player_move` and the server drops moves from an older epoch. Both sides share `ResolveMove` for collision. Client does position interpolation and plays ability animations optimistically — the server confirms or corrects.
+The server (`server/src/gameState.ts`, ~2200 lines) is the single source of truth. It validates all movement, resolves all damage, and runs all ability logic. Movement tolerance is ±18 units to account for latency. Dashes and respawns bump `Player.moveEpoch`; the client echoes it in `player_move` and the server drops moves from an older epoch. Both sides share `ResolveMove` for collision. Client does position interpolation and plays ability animations optimistically — the server confirms or corrects.
 
 ### Shared Logic Flow
 
@@ -66,6 +66,7 @@ shared/src/combat/catalog.ts — per-creep ability kits (4 abilities each)
 shared/src/world/obstacles.ts — collision half-widths for server + client
 shared/src/world/movement.ts  — movement math (statSpeed → units/sec)
 shared/src/abilityCatalog.ts  — ability metadata referenced by both sides
+shared/src/scenarios/         — maps, enemies and their attacks
 shared/src/ascension/         — hidden abilities and enhancements: names, texts, tiers, cooldowns, stack limits
 ```
 
@@ -110,15 +111,25 @@ After each horde and boss there is a 15 second break where every player picks 1 
 
 To add one, write its catalog entry and its strategy; TypeScript fails if either is missing.
 
-### Enemy & Map System
+### Scenarios
 
-**Enemy types:** skeleton, ghoul, gravekeeper (Graveyard map); skitterfang, vilehowler, thornmaw (Crypt map); gargoyle, reaper, cinderdrake (bosses).
+**Strategy with a Registry**: each map (`MapId`) has one entry with the same id in three places. TypeScript fails if one is missing.
 
-**5 maps:** graveyard, crypt, ossuary, cloister, mire — defined as `MapId`. Only graveyard and crypt have full horde progression. The others are marked exploration-only (no enemies, no boss) and are skipped until they have enemies.
+- `shared/src/scenarios/` — `scenarios.ts`: name, subtitle, the three enemies and the boss. `enemies.ts`: stats and attacks of every enemy, as data (`EnemyAttack`).
+- `server/src/scenarios/` — one file per map builds its obstacles (registry in `layouts.ts`). `ScenarioManager` owns the run: map rotation, hordes, boss phase and difficulty. `enemy_spawner.ts` holds the horde scaling.
+- `client/src/rendering/scenarios/` — one `ScenarioTheme` per map: ground, props, fog, chime (registry in `index.ts`).
 
-**Session flow:** 3 hordes per map → boss fight → next map (cycle +1), with an ascension break after each. Every 3 cycles, `difficultyTier` increases which scales enemy HP, damage, count, and cooldowns.
+Enemy sprites are in `client/src/rendering/enemies/`; the ones not listed there are still drawn in `renderer.ts`.
 
-**Horde scaling profiles** are defined inline in `server/src/gameState.ts` (`HORDE_SCALING_PROFILES` + per-tier multipliers).
+| Map | Enemies | Boss |
+|-----|---------|------|
+| `graveyard` | skeleton, ghoul, gravekeeper | reaper |
+| `satania` | skitterfang, vilehowler, thornmaw | cinderdrake |
+| `blood_temple` | blood_acolyte, bloated_leech, flayed_templar | gargoyle |
+| `cloister` | choir_wisp, shattered_nun, bell_warden | hollow_abbess |
+| `mire` | thorn_spitter, drowned_one, moss_hulk | mire_mother |
+
+**Session flow:** each cycle picks 3 of the 5 maps at random. 3 hordes per map → boss → next map, with an ascension break after each. Every 3 cleared maps `difficultyTier` increases, which scales enemy HP, damage, count and cooldowns.
 
 ### Key World Constants (`shared/src/types.ts`)
 
