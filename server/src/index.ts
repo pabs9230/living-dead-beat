@@ -12,7 +12,7 @@ const TICK_INTERVAL = 1000 / TICK_RATE;
 export const MAX_PLAYERS = 10;
 
 const httpServer = createServer();
-const wss = new WebSocketServer({ server: httpServer });
+const wss = new WebSocketServer({ server: httpServer, maxPayload: 4096 });
 const gameState = new GameStateManager();
 
 export const clients = new Map<string, WebSocket>();
