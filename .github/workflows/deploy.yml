@@ -1,0 +1,50 @@
+name: Deploy
+on:
+    push:
+        branches: [main]
+concurrency: deploy
+permissions:
+    contents: read
+    packages: write
+env:
+    CLIENT: ghcr.io/pabs9230/living-dead-beat-client
+    SERVER: ghcr.io/pabs9230/living-dead-beat-server
+jobs:
+    deploy:
+        runs-on: ubuntu-latest
+        timeout-minutes: 20
+        steps:
+            - uses: actions/checkout@v7
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 22
+                  cache: npm
+            - name: Check
+              run: |
+                  npm ci
+                  npm run lint
+                  npm test -w @nocturne/server
+            - name: Build
+              run: |
+                  docker build --target client -t "$CLIENT:main" -t "$CLIENT:$GITHUB_SHA" .
+                  docker build --target server -t "$SERVER:main" -t "$SERVER:$GITHUB_SHA" .
+            - name: Publish
+              env:
+                  TOKEN: ${{ secrets.GITHUB_TOKEN }}
+              run: |
+                  echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+                  docker push --all-tags "$CLIENT"
+                  docker push --all-tags "$SERVER"
+            - name: Deploy
+              env:
+                  HOST: ${{ secrets.DEPLOY_HOST }}
+                  KEY: ${{ secrets.DEPLOY_KEY }}
+                  KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+              run: |
+                  umask 077
+                  mkdir -p ~/.ssh
+                  echo "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+                  echo "$KEY" > ~/.ssh/deploy_key
+                  ssh -T -i ~/.ssh/deploy_key "deploy@$HOST"
+            - name: Check the site
+              run: curl -fsS -o /dev/null --retry 12 --retry-delay 5 --retry-all-errors https://game.mawgrim.com
