@@ -1,3 +1,6 @@
+import { type AbilitySlot } from '../../../shared/src/combat';
+import { isTouchDevice } from '../domains/controls/device';
+
 type MoveVector = { x: number; y: number; magnitude: number };
 export type AimVector = { x: number; y: number; magnitude: number };
 export type TouchButtonBehavior = 'directional-tilt' | 'directional-release' | 'tap' | 'hold';
@@ -12,6 +15,7 @@ type TouchControlsCallbacks = {
   onMove: (vector: MoveVector) => void;
   onAttack: (vector: AimVector) => void;
   onDodge: (vector: AimVector) => void;
+  onHidden: (vector: AimVector) => void;
   onSkillPlaceholder: (slot: 1 | 2, vector: AimVector) => void;
   onSkillHoldStart?: (slot: 1 | 2, vector: AimVector) => void;
   onSkillHoldEnd?: (slot: 1 | 2) => void;
@@ -24,19 +28,9 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
-function getTouchDevice(): boolean {
-  const uaMobile = /Android|iPhone|iPad|iPod|Mobi|Mobile/i.test(navigator.userAgent || '');
-  return (
-    (navigator.maxTouchPoints && navigator.maxTouchPoints > 0) ||
-    ('ontouchstart' in window) ||
-    (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ||
-    uaMobile
-  );
-}
-
 export class TouchControls {
   static isTouchDevice(): boolean {
-    return getTouchDevice();
+    return isTouchDevice();
   }
 
   private root: HTMLDivElement;
@@ -48,15 +42,17 @@ export class TouchControls {
   private joystickCenterX = 0;
   private joystickCenterY = 0;
   private currentVector: MoveVector = { x: 0, y: 0, magnitude: 0 };
-  private abilityButtons: Record<'basic' | 'dodge' | 'special' | 'ultimate', HTMLButtonElement>;
-  private buttonBehaviors: Record<'basic' | 'dodge' | 'special' | 'ultimate', TouchButtonBehavior> = {
+  private abilityButtons: Record<AbilitySlot, HTMLButtonElement>;
+  private buttonBehaviors: Record<AbilitySlot, TouchButtonBehavior> = {
     basic: 'directional-tilt',
+    hidden: 'directional-tilt',
     dodge: 'directional-tilt',
     special: 'directional-release',
     ultimate: 'hold',
   };
   private destroyFns: Array<() => void> = [];
   private toastTimeout: number | null = null;
+  private recalcJoystickCenter?: () => void;
 
   constructor(parent: HTMLElement, callbacks: TouchControlsCallbacks) {
     this.callbacks = callbacks;
@@ -78,11 +74,13 @@ export class TouchControls {
 
     const dodgeBtn = this.createActionButton('touch-btn-dodge', 'Dodge', 'DOD');
     const attackBtn = this.createActionButton('touch-btn-attack', 'Attack', 'ATK');
+    const hiddenBtn = this.createActionButton('touch-btn-hidden', 'Hidden', 'HID');
     const skill1Btn = this.createActionButton('touch-btn-skill', 'Special', 'S1');
     const skill2Btn = this.createActionButton('touch-btn-skill', 'Ultimate', 'S2');
 
     this.abilityButtons = {
       basic: attackBtn,
+      hidden: hiddenBtn,
       dodge: dodgeBtn,
       special: skill1Btn,
       ultimate: skill2Btn,
@@ -90,6 +88,7 @@ export class TouchControls {
 
     rightZone.appendChild(dodgeBtn);
     rightZone.appendChild(attackBtn);
+    rightZone.appendChild(hiddenBtn);
     rightZone.appendChild(skill1Btn);
     rightZone.appendChild(skill2Btn);
 
@@ -103,16 +102,19 @@ export class TouchControls {
 
     this.bindJoystick();
     this.bindAbilityButton('basic', attackBtn);
+    this.bindAbilityButton('hidden', hiddenBtn);
     this.bindAbilityButton('dodge', dodgeBtn);
     this.bindAbilityButton('special', skill1Btn);
     this.bindAbilityButton('ultimate', skill2Btn);
 
     this.setButtonBehavior('basic', 'directional-tilt');
+    this.setButtonBehavior('hidden', 'directional-tilt');
     this.setButtonBehavior('dodge', 'directional-tilt');
     this.setButtonBehavior('special', 'directional-release');
     this.setButtonBehavior('ultimate', this.callbacks.onSkillHoldStart ? 'hold' : 'tap');
 
     this.updateAbilityState('basic', { status: 'ready', text: 'Ready', fillRatio: 0 });
+    this.updateAbilityState('hidden', { status: 'ready', text: 'Ready', fillRatio: 0 });
     this.updateAbilityState('dodge', { status: 'ready', text: 'Ready', fillRatio: 0 });
     this.updateAbilityState('special', { status: 'ready', text: 'Ready', fillRatio: 0 });
     this.updateAbilityState('ultimate', { status: 'ready', text: 'Ready', fillRatio: 0 });
@@ -125,17 +127,22 @@ export class TouchControls {
       window.clearTimeout(this.toastTimeout);
       this.toastTimeout = null;
     }
+    this.recalcJoystickCenter = undefined;
     this.root.remove();
   }
 
-  setButtonBehavior(slot: 'basic' | 'dodge' | 'special' | 'ultimate', behavior: TouchButtonBehavior): void {
+  refreshLayout(): void {
+    this.recalcJoystickCenter?.();
+  }
+
+  setButtonBehavior(slot: AbilitySlot, behavior: TouchButtonBehavior): void {
     this.buttonBehaviors[slot] = behavior;
     const button = this.abilityButtons[slot];
     button.classList.remove('mode-directional-tilt', 'mode-directional-release', 'mode-tap', 'mode-hold');
     button.classList.add(`mode-${behavior}`);
   }
 
-  updateAbilityState(slot: 'basic' | 'dodge' | 'special' | 'ultimate', state: AbilityButtonState): void {
+  updateAbilityState(slot: AbilitySlot, state: AbilityButtonState): void {
     const button = this.abilityButtons[slot];
     if (!button) return;
 
@@ -232,9 +239,13 @@ export class TouchControls {
     };
   }
 
-  private emitActivate(slot: 'basic' | 'dodge' | 'special' | 'ultimate', vector: AimVector): void {
+  private emitActivate(slot: AbilitySlot, vector: AimVector): void {
     if (slot === 'basic') {
       this.callbacks.onAttack(vector);
+      return;
+    }
+    if (slot === 'hidden') {
+      this.callbacks.onHidden(vector);
       return;
     }
     if (slot === 'dodge') {
@@ -265,7 +276,7 @@ export class TouchControls {
   }
 
   private bindAbilityButton(
-    slot: 'basic' | 'dodge' | 'special' | 'ultimate',
+    slot: AbilitySlot,
     button: HTMLButtonElement
   ): void {
     let activePointerId: number | null = null;
@@ -346,6 +357,7 @@ export class TouchControls {
       this.joystickCenterX = rect.left + rect.width / 2;
       this.joystickCenterY = rect.top + rect.height / 2;
     };
+    this.recalcJoystickCenter = recalcCenter;
 
     const onPointerDown = (e: PointerEvent) => {
       e.preventDefault();
@@ -377,13 +389,19 @@ export class TouchControls {
     this.leftPad.addEventListener('pointermove', onPointerMove);
     this.leftPad.addEventListener('pointerup', finishPointer);
     this.leftPad.addEventListener('pointercancel', finishPointer);
+    this.leftPad.addEventListener('lostpointercapture', finishPointer);
     window.addEventListener('resize', recalcCenter);
+    (window as Window & { visualViewport?: VisualViewport }).visualViewport?.addEventListener?.('resize', recalcCenter);
+    screen.orientation?.addEventListener?.('change', recalcCenter);
 
     this.destroyFns.push(() => this.leftPad.removeEventListener('pointerdown', onPointerDown));
     this.destroyFns.push(() => this.leftPad.removeEventListener('pointermove', onPointerMove));
     this.destroyFns.push(() => this.leftPad.removeEventListener('pointerup', finishPointer));
     this.destroyFns.push(() => this.leftPad.removeEventListener('pointercancel', finishPointer));
+    this.destroyFns.push(() => this.leftPad.removeEventListener('lostpointercapture', finishPointer));
     this.destroyFns.push(() => window.removeEventListener('resize', recalcCenter));
+    this.destroyFns.push(() => (window as Window & { visualViewport?: VisualViewport }).visualViewport?.removeEventListener?.('resize', recalcCenter));
+    this.destroyFns.push(() => screen.orientation?.removeEventListener?.('change', recalcCenter));
 
     recalcCenter();
   }

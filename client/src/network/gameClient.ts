@@ -58,8 +58,8 @@ export class GameClient {
     this.send({ type: 'player_join', nickname, creepDesign });
   }
 
-  sendMove(x: number, y: number): void {
-    this.send({ type: 'player_move', x, y });
+  sendMove(x: number, y: number, epoch: number): void {
+    this.send({ type: 'player_move', x, y, epoch });
   }
 
   sendAttack(x?: number, y?: number): void {
@@ -85,6 +85,10 @@ export class GameClient {
 
   sendAbilityHold(slot: AbilitySlot, isHolding: boolean, x?: number, y?: number): void {
     this.send({ type: 'ability_hold', slot, isHolding, x, y });
+  }
+
+  SendAscensionPick(cardIndex: number): void {
+    this.send({ type: 'ascension_pick', cardIndex });
   }
 
   sendReenter(): void {

@@ -9,7 +9,7 @@ const PORT = process.env.WS_PORT ? parseInt(process.env.WS_PORT) : 4041;
 const HOST = process.env.WS_HOST || '0.0.0.0';
 const TICK_RATE = 20; // 20 FPS
 const TICK_INTERVAL = 1000 / TICK_RATE;
-const MAX_PLAYERS = 10;
+export const MAX_PLAYERS = 10;
 
 const httpServer = createServer();
 const wss = new WebSocketServer({ server: httpServer });
@@ -18,12 +18,6 @@ const gameState = new GameStateManager();
 export const clients = new Map<string, WebSocket>();
 
 wss.on('connection', (ws: WebSocket) => {
-  if (clients.size >= MAX_PLAYERS) {
-    ws.send(JSON.stringify({ type: 'server_full' }));
-    ws.close();
-    return;
-  }
-
   const playerId = uuidv4();
   clients.set(playerId, ws);
   console.log(`Client connected: ${playerId}`);

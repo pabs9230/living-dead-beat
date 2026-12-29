@@ -1,0 +1,6 @@
+.git
+.claude
+**/.env
+**/dist
+**/node_modules
+server/data

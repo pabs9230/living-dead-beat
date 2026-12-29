@@ -16,6 +16,18 @@ export interface SpriteAnimationState {
   medusaStrikeBurstStrength?: number;
 }
 
+function clamp01(value: number): number {
+  return Math.max(0, Math.min(1, value));
+}
+
+function getAttackProgress(action: SpriteCombatAction, anim?: SpriteAnimationState): number {
+  if (action !== 'attack') return 0;
+  if (typeof anim?.castProgress === 'number' && Number.isFinite(anim.castProgress)) {
+    return clamp01(anim.castProgress);
+  }
+  return clamp01(((anim?.animFrame ?? 0) % 4) / 3);
+}
+
 const BAT_SPECIAL_AREA_RADIUS = 1760;
 const BAT_ULTIMATE_AREA_RADIUS = 220;
 
@@ -63,13 +75,14 @@ export function drawBat(
   void isLocal;
   ctx.save();
   const action = anim?.action ?? 'idle';
-  const animFrame = anim?.animFrame ?? 0;
+  const attackProgress = getAttackProgress(action, anim);
+  const biteSnap = action === 'attack' ? Math.max(0, 1 - Math.abs(attackProgress - 0.24) / 0.16) : 0;
   const facingAngle = anim?.facingAngle ?? 0;
-  const attackPulse = action === 'attack' ? Math.sin((animFrame / 3) * Math.PI) : 0;
+  const attackPulse = Math.pow(biteSnap, 1.35);
   const dodgePulse = action === 'dodge' ? (0.6 + Math.abs(Math.sin((time || 0) * 0.035 + variant)) * 0.4) : 0;
   const specialPulse = action === 'special' ? (0.5 + Math.sin((time || 0) * 0.018 + variant * 0.5) * 0.5) : 0;
   const ultimatePulse = action === 'ultimate' ? (0.5 + Math.sin((time || 0) * 0.024 + variant * 0.8) * 0.5) : 0;
-  const castProgress = Math.max(0, Math.min(1, anim?.castProgress ?? 0));
+  const castProgress = clamp01(anim?.castProgress ?? 0);
   const rawTargetX = typeof anim?.castTargetOffsetX === 'number' ? anim.castTargetOffsetX : Math.cos(facingAngle) * 34;
   const rawTargetY = typeof anim?.castTargetOffsetY === 'number' ? anim.castTargetOffsetY : Math.sin(facingAngle) * 34;
   const rawTargetDist = Math.hypot(rawTargetX, rawTargetY);
@@ -82,7 +95,7 @@ export function drawBat(
     : rawTargetY;
   const areaCenterX = 0;
   const areaCenterY = 0;
-  const lunge = attackPulse * 6 + dodgePulse * 8;
+  const lunge = attackPulse * 10 + dodgePulse * 8;
   ctx.translate(Math.cos(facingAngle) * lunge, bob + Math.sin(facingAngle) * lunge * 0.4 - dodgePulse * 1.5);
 
   if (action === 'dodge') {
@@ -191,10 +204,67 @@ export function drawBat(
     ctx.restore();
   }
 
-  // Body
+  // Body and face silhouette: less oval, with wider bat cheeks and a softer tapered jaw.
   ctx.fillStyle = colors.body;
   ctx.strokeStyle = colors.outline;
-  ctx.beginPath(); ctx.ellipse(0, -6, 8, 10, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(0, -18);
+  ctx.bezierCurveTo(-6.8, -18.8, -10.8, -14.4, -10.7, -7.8);
+  ctx.quadraticCurveTo(-10.4, -1.8, -6.2, 2.3);
+  ctx.quadraticCurveTo(-3.4, 5.1, 0, 6.1);
+  ctx.quadraticCurveTo(3.4, 5.1, 6.2, 2.3);
+  ctx.quadraticCurveTo(10.4, -1.8, 10.7, -7.8);
+  ctx.bezierCurveTo(10.8, -14.4, 6.8, -18.8, 0, -18);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = 'rgba(244, 208, 220, 0.1)';
+  ctx.beginPath();
+  ctx.moveTo(0, -14.2);
+  ctx.quadraticCurveTo(-4.7, -13.5, -5.6, -8.4);
+  ctx.quadraticCurveTo(-5.9, -3.4, -2.5, 0.6);
+  ctx.quadraticCurveTo(0, 2.2, 2.5, 0.6);
+  ctx.quadraticCurveTo(5.9, -3.4, 5.6, -8.4);
+  ctx.quadraticCurveTo(4.7, -13.5, 0, -14.2);
+  ctx.closePath();
+  ctx.fill();
+
+  // Subtle fur breakup so the silhouette does not read as perfectly smooth plastic.
+  ctx.save();
+  ctx.strokeStyle = 'rgba(35, 16, 26, 0.28)';
+  ctx.lineWidth = 1;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-6.8, -11.3);
+  ctx.lineTo(-8.6, -12.4);
+  ctx.lineTo(-7.2, -10.2);
+  ctx.moveTo(-8.2, -5.9);
+  ctx.lineTo(-10.3, -5.2);
+  ctx.lineTo(-8.5, -4.1);
+  ctx.moveTo(6.8, -11.3);
+  ctx.lineTo(8.6, -12.4);
+  ctx.lineTo(7.2, -10.2);
+  ctx.moveTo(8.2, -5.9);
+  ctx.lineTo(10.3, -5.2);
+  ctx.lineTo(8.5, -4.1);
+  ctx.moveTo(-1.8, 2.6);
+  ctx.lineTo(0, 4.2);
+  ctx.lineTo(1.8, 2.6);
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.fillStyle = 'rgba(255, 228, 236, 0.08)';
+  ctx.beginPath();
+  ctx.moveTo(0, -16.1);
+  ctx.lineTo(-1.5, -14.1);
+  ctx.lineTo(0, -14.8);
+  ctx.lineTo(1.5, -14.1);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = colors.body;
+  ctx.strokeStyle = colors.outline;
 
   // Faster vertical wing flapping
   const phase = (time || 0) * 0.0032 + variant * 0.8;
@@ -222,15 +292,98 @@ export function drawBat(
   ctx.quadraticCurveTo(26, -2 - lift * 6, 22, -6 - lift * 6);
   ctx.closePath(); ctx.fill(); ctx.stroke();
 
-  // Ears (pointed)
-  ctx.beginPath(); ctx.moveTo(-6, -14); ctx.lineTo(-10, -22); ctx.lineTo(-2, -16); ctx.closePath(); ctx.fill(); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(6, -14); ctx.lineTo(10, -22); ctx.lineTo(2, -16); ctx.closePath(); ctx.fill(); ctx.stroke();
+  // Ears: larger and more open so the silhouette reads clearly as bat rather than piglet/devil horns.
+  ctx.beginPath();
+  ctx.moveTo(-7.4, -14.6);
+  ctx.quadraticCurveTo(-15.8, -18.2, -17.2, -29.2);
+  ctx.quadraticCurveTo(-12.7, -27.9, -8.8, -22.6);
+  ctx.quadraticCurveTo(-6.7, -28.2, -2.1, -25.1);
+  ctx.quadraticCurveTo(-2.6, -20.1, -3.3, -15.7);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(7.4, -14.6);
+  ctx.quadraticCurveTo(15.8, -18.2, 17.2, -29.2);
+  ctx.quadraticCurveTo(12.7, -27.9, 8.8, -22.6);
+  ctx.quadraticCurveTo(6.7, -28.2, 2.1, -25.1);
+  ctx.quadraticCurveTo(2.6, -20.1, 3.3, -15.7);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
 
-  // Eyes (bright) and fangs
-  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.ellipse(-4, -10, 3, 3, 0, 0, Math.PI*2); ctx.fill();
-  ctx.beginPath(); ctx.ellipse(4, -10, 3, 3, 0, 0, Math.PI*2); ctx.fill();
-  ctx.fillStyle = '#111'; ctx.beginPath(); ctx.ellipse(-4, -10, 1.4, 1.8, 0, 0, Math.PI*2); ctx.fill();
-  ctx.beginPath(); ctx.ellipse(4, -10, 1.4, 1.8, 0, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#f6d8d8';
+  ctx.beginPath();
+  ctx.moveTo(-8.8, -16.7);
+  ctx.quadraticCurveTo(-13.3, -20.6, -13.3, -27.2);
+  ctx.quadraticCurveTo(-10.4, -25.9, -7.9, -21.6);
+  ctx.quadraticCurveTo(-6.2, -24.6, -4.6, -22.9);
+  ctx.quadraticCurveTo(-5.2, -19.2, -6.1, -16.8);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(8.8, -16.7);
+  ctx.quadraticCurveTo(13.3, -20.6, 13.3, -27.2);
+  ctx.quadraticCurveTo(10.4, -25.9, 7.9, -21.6);
+  ctx.quadraticCurveTo(6.2, -24.6, 4.6, -22.9);
+  ctx.quadraticCurveTo(5.2, -19.2, 6.1, -16.8);
+  ctx.closePath();
+  ctx.fill();
+
+  // Eyes: darker, glossier, and with a faint cloudy film for a more bat-like stare.
+  const leftEye = ctx.createRadialGradient(-5.4, -11.3, 0.4, -4.8, -10.2, 3.1);
+  leftEye.addColorStop(0, 'rgba(118, 126, 144, 0.24)');
+  leftEye.addColorStop(0.22, 'rgba(40, 30, 40, 0.96)');
+  leftEye.addColorStop(0.78, 'rgba(8, 6, 10, 0.98)');
+  leftEye.addColorStop(1, 'rgba(2, 2, 4, 1)');
+  ctx.fillStyle = leftEye;
+  ctx.beginPath(); ctx.ellipse(-4.8, -10.4, 2.8, 2.15, -0.3, 0, Math.PI * 2); ctx.fill();
+
+  const rightEye = ctx.createRadialGradient(5.4, -11.3, 0.4, 4.8, -10.2, 3.1);
+  rightEye.addColorStop(0, 'rgba(118, 126, 144, 0.24)');
+  rightEye.addColorStop(0.22, 'rgba(40, 30, 40, 0.96)');
+  rightEye.addColorStop(0.78, 'rgba(8, 6, 10, 0.98)');
+  rightEye.addColorStop(1, 'rgba(2, 2, 4, 1)');
+  ctx.fillStyle = rightEye;
+  ctx.beginPath(); ctx.ellipse(4.8, -10.4, 2.8, 2.15, 0.3, 0, Math.PI * 2); ctx.fill();
+
+  ctx.fillStyle = 'rgba(182, 190, 208, 0.18)';
+  ctx.beginPath(); ctx.ellipse(-5.05, -10.45, 1.55, 1.15, -0.34, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(5.05, -10.45, 1.55, 1.15, 0.34, 0, Math.PI * 2); ctx.fill();
+
+  ctx.fillStyle = 'rgba(238, 244, 255, 0.34)';
+  ctx.beginPath(); ctx.ellipse(-5.75, -11.45, 0.7, 0.4, -0.4, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(5.75, -11.45, 0.7, 0.4, 0.4, 0, Math.PI * 2); ctx.fill();
+
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.5)';
+  ctx.lineWidth = 0.7;
+  ctx.beginPath(); ctx.ellipse(-4.8, -10.4, 2.8, 2.15, -0.3, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.ellipse(4.8, -10.4, 2.8, 2.15, 0.3, 0, Math.PI * 2); ctx.stroke();
+
+  // Upturned bat nose: sharper bridge and a narrower base so it reads less pig-like.
+  ctx.fillStyle = '#f0b4b4';
+  ctx.beginPath();
+  ctx.moveTo(0, -7.9);
+  ctx.quadraticCurveTo(-1.3, -7.1, -2.2, -5.3);
+  ctx.quadraticCurveTo(-2.65, -4.1, -1.75, -2.7);
+  ctx.quadraticCurveTo(-0.8, -1.35, 0, -1.75);
+  ctx.quadraticCurveTo(0.8, -1.35, 1.75, -2.7);
+  ctx.quadraticCurveTo(2.65, -4.1, 2.2, -5.3);
+  ctx.quadraticCurveTo(1.3, -7.1, 0, -7.9);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#f7d1d1';
+  ctx.beginPath();
+  ctx.moveTo(0, -7.2);
+  ctx.quadraticCurveTo(-0.68, -6.4, -0.56, -5.1);
+  ctx.quadraticCurveTo(-0.14, -4.2, 0, -4.35);
+  ctx.quadraticCurveTo(0.14, -4.2, 0.56, -5.1);
+  ctx.quadraticCurveTo(0.68, -6.4, 0, -7.2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#3d1a22';
+  ctx.beginPath(); ctx.ellipse(-0.92, -3.58, 0.42, 0.78, -0.26, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(0.92, -3.58, 0.42, 0.78, 0.26, 0, Math.PI * 2); ctx.fill();
 
   if (action === 'ultimate') {
     ctx.save();
@@ -238,8 +391,8 @@ export function drawBat(
     ctx.shadowBlur = 7 + ultimatePulse * 6;
     ctx.shadowColor = 'rgba(255,98,104,0.92)';
     ctx.fillStyle = 'rgba(255,126,126,0.95)';
-    ctx.beginPath(); ctx.ellipse(-4, -10, 1.5 + ultimatePulse * 0.9, 1.8 + ultimatePulse * 0.9, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.ellipse(4, -10, 1.5 + ultimatePulse * 0.9, 1.8 + ultimatePulse * 0.9, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(-4.8, -10.35, 1.25 + ultimatePulse * 0.85, 1.5 + ultimatePulse * 0.9, -0.24, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(4.8, -10.35, 1.25 + ultimatePulse * 0.85, 1.5 + ultimatePulse * 0.9, 0.24, 0, Math.PI * 2); ctx.fill();
     ctx.restore();
   }
 
@@ -250,13 +403,22 @@ export function drawBat(
   if (action === 'attack') {
     ctx.save();
     const biteAngle = Math.atan2(biteTargetY, biteTargetX);
-    const framePhase = Math.max(0, Math.min(1, (animFrame % 4) / 3));
-    const bitePulse = castProgress > 0 ? Math.sin(castProgress * Math.PI) : Math.sin(framePhase * Math.PI);
-    const jawClose = Math.max(0, bitePulse);
-    const jawGap = 8 - jawClose * 5.6;
+    const jawClose = Math.max(0, attackPulse);
+    const jawGap = 8 - jawClose * 6.2;
 
     ctx.translate(biteTargetX, biteTargetY);
     ctx.rotate(biteAngle);
+
+    ctx.globalAlpha = 0.08 + biteSnap * 0.2;
+    ctx.strokeStyle = 'rgba(255, 210, 214, 0.88)';
+    ctx.lineWidth = 1.1 + biteSnap * 1.2;
+    for (let i = 0; i < 3; i++) {
+      const trail = 1 - i / 3;
+      ctx.beginPath();
+      ctx.moveTo(-18 - trail * 18, 0);
+      ctx.lineTo(-6 - trail * 10, 0);
+      ctx.stroke();
+    }
 
     ctx.globalAlpha = 0.2 + jawClose * 0.26;
     ctx.fillStyle = 'rgba(112,12,24,0.68)';
@@ -272,7 +434,7 @@ export function drawBat(
     ctx.stroke();
 
     ctx.fillStyle = '#fff4ea';
-    const fangLength = 8.5 + jawClose * 3.8;
+    const fangLength = 7.2 + jawClose * 2.4;
 
     ctx.beginPath();
     ctx.moveTo(-3.4, -jawGap);
@@ -302,9 +464,9 @@ export function drawBat(
     ctx.closePath();
     ctx.fill();
 
-    ctx.globalAlpha = 0.26 + jawClose * 0.3;
+    ctx.globalAlpha = 0.18 + jawClose * 0.22;
     ctx.strokeStyle = 'rgba(255,98,110,0.86)';
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.2;
     ctx.beginPath();
     ctx.moveTo(-5.5 - jawClose * 2.2, -3.5);
     ctx.lineTo(5.5 + jawClose * 2.2, 3.5);
@@ -328,9 +490,9 @@ export function drawCat(
 ) {
   ctx.save();
   const action = anim?.action ?? 'idle';
-  const animFrame = anim?.animFrame ?? 0;
+  const attackProgress = getAttackProgress(action, anim);
   const facingAngle = anim?.facingAngle ?? 0;
-  const attackPulse = action === 'attack' ? Math.sin((animFrame / 3) * Math.PI) : 0;
+  const attackPulse = Math.sin(attackProgress * Math.PI);
   const dodgePulse = action === 'dodge' ? (0.6 + Math.abs(Math.sin((time || 0) * 0.035 + variant)) * 0.4) : 0;
   const specialPulse = action === 'special' ? (0.5 + Math.sin((time || 0) * 0.02 + variant * 0.7) * 0.5) : 0;
   const rageActive = Boolean(anim?.catRageActive) || (anim?.catRageRemainingMs ?? 0) > 0 || action === 'ultimate';
@@ -474,6 +636,8 @@ export function drawCat(
 
   if (action === 'attack') {
     const slashGlow = 'rgba(255,222,178,0.9)';
+    const impactX = 21 + attackPulse * 10;
+    const impactStrength = Math.max(0, 1 - Math.abs(attackProgress - 0.62) / 0.24);
     ctx.save();
     ctx.rotate(facingAngle);
     ctx.globalAlpha = 0.38 + attackPulse * 0.35;
@@ -483,6 +647,26 @@ export function drawCat(
       ctx.beginPath();
       ctx.moveTo(7, -2 + i * 2.3);
       ctx.quadraticCurveTo(15 + attackPulse * 6, -6 + i * 3, 23 + attackPulse * 9, -2 + i * 2.8);
+      ctx.stroke();
+    }
+
+    if (impactStrength > 0.02) {
+      ctx.globalAlpha = 0.22 + impactStrength * 0.48;
+      ctx.strokeStyle = 'rgba(255, 246, 214, 0.96)';
+      ctx.lineWidth = 1.3 + impactStrength * 1.6;
+      for (let i = 0; i < 4; i++) {
+        const spread = -7 + i * 4.6;
+        ctx.beginPath();
+        ctx.moveTo(impactX - 8, spread - 4);
+        ctx.lineTo(impactX + 7 + impactStrength * 6, spread + 3);
+        ctx.stroke();
+      }
+
+      ctx.globalAlpha = 0.16 + impactStrength * 0.3;
+      ctx.strokeStyle = 'rgba(255, 172, 132, 0.9)';
+      ctx.lineWidth = 1.1 + impactStrength * 1.1;
+      ctx.beginPath();
+      ctx.arc(impactX, -1.5, 5 + impactStrength * 7, -0.8, 0.8);
       ctx.stroke();
     }
     ctx.restore();
@@ -729,9 +913,9 @@ export function drawVampire(
 ) {
   ctx.save();
   const action = anim?.action ?? 'idle';
-  const animFrame = anim?.animFrame ?? 0;
+  const attackProgress = getAttackProgress(action, anim);
   const facingAngle = anim?.facingAngle ?? 0;
-  const attackPulse = action === 'attack' ? Math.sin((animFrame / 3) * Math.PI) : 0;
+  const attackPulse = Math.sin(attackProgress * Math.PI);
   const dodgePulse = action === 'dodge' ? (0.6 + Math.abs(Math.sin((time || 0) * 0.03 + variant * 0.8)) * 0.4) : 0;
   const specialPulse = action === 'special' ? (0.5 + Math.sin((time || 0) * 0.018 + variant * 0.6) * 0.5) : 0;
   const ultimatePulse = action === 'ultimate' ? (0.5 + Math.sin((time || 0) * 0.025 + variant * 0.9) * 0.5) : 0;
@@ -945,9 +1129,9 @@ export function drawZombie(
   void isLocal;
   ctx.save();
   const action = anim?.action ?? 'idle';
-  const animFrame = anim?.animFrame ?? 0;
+  const attackProgress = getAttackProgress(action, anim);
   const facingAngle = anim?.facingAngle ?? 0;
-  const attackPulse = action === 'attack' ? Math.sin((animFrame / 3) * Math.PI) : 0;
+  const attackPulse = Math.sin(attackProgress * Math.PI);
   const dodgePulse = action === 'dodge' ? (0.62 + Math.abs(Math.sin((time || 0) * 0.036 + variant * 0.7)) * 0.38) : 0;
   const specialPulse = action === 'special' ? (0.5 + Math.sin((time || 0) * 0.017 + variant * 0.4) * 0.5) : 0;
   const ultimatePulse = action === 'ultimate' ? (0.5 + Math.sin((time || 0) * 0.026 + variant * 0.9) * 0.5) : 0;
@@ -1075,15 +1259,15 @@ export function drawMedusa(
 ) {
   ctx.save();
   const action = anim?.action ?? 'idle';
-  const animFrame = anim?.animFrame ?? 0;
+  const attackProgress = getAttackProgress(action, anim);
   const facingAngle = anim?.facingAngle ?? 0;
-  const attackPulse = action === 'attack' ? Math.sin((animFrame / 3) * Math.PI) : 0;
+  const attackPulse = Math.sin(attackProgress * Math.PI);
   const dodgePulse = action === 'dodge' ? (0.62 + Math.abs(Math.sin((time || 0) * 0.034 + variant * 0.8)) * 0.38) : 0;
   const specialPulse = action === 'special' ? (0.5 + Math.sin((time || 0) * 0.017 + variant * 0.5) * 0.5) : 0;
   const ultimatePulse = action === 'ultimate' ? (0.5 + Math.sin((time || 0) * 0.022 + variant * 0.7) * 0.5) : 0;
-  const castProgress = Math.max(0, Math.min(1, anim?.castProgress ?? 0));
+  const castProgress = clamp01(anim?.castProgress ?? 0);
   const dodgeProgress = action === 'dodge'
-    ? Math.max(0, Math.min(1, anim?.castProgress ?? ((Math.sin((time || 0) * 0.03 + variant * 0.5) + 1) * 0.5)))
+    ? clamp01(anim?.castProgress ?? ((Math.sin((time || 0) * 0.03 + variant * 0.5) + 1) * 0.5))
     : 0;
   const preCover = action === 'dodge' ? Math.max(0, Math.min(1, dodgeProgress / 0.42)) : 0;
   const postUncover = action === 'dodge' ? Math.max(0, Math.min(1, (dodgeProgress - 0.58) / 0.42)) : 0;
@@ -1177,7 +1361,7 @@ export function drawMedusa(
       || (typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(pointer: coarse)').matches)
       || (typeof window !== 'undefined' && window.innerWidth <= 960)
     );
-    const nav = typeof navigator !== 'undefined' ? (navigator as any) : null;
+    const nav = typeof navigator !== 'undefined' ? (navigator as Navigator & { deviceMemory?: number }) : null;
     const isLowEndMobile = Boolean(
       isCompactScreen && (
         (typeof nav?.deviceMemory === 'number' && nav.deviceMemory <= 4)
@@ -1518,40 +1702,58 @@ export function drawMedusa(
 
   if (action === 'attack') {
     ctx.save();
-    ctx.rotate(facingAngle);
-    const reach = 14 + attackPulse * 24;
-    const wiggle = Math.sin((time || 0) * 0.03 + variant) * (2 + attackPulse * 3);
+    const aimX = anim?.castTargetOffsetX ?? Math.cos(facingAngle) * 72;
+    const aimY = anim?.castTargetOffsetY ?? Math.sin(facingAngle) * 72;
+    const aimMag = Math.hypot(aimX, aimY);
+    const dirX = aimMag > 0.001 ? aimX / aimMag : Math.cos(facingAngle);
+    const dirY = aimMag > 0.001 ? aimY / aimMag : Math.sin(facingAngle);
+    const perpX = -dirY;
+    const perpY = dirX;
+    const strikeReach = 26 + attackPulse * 34;
+    const sourceRoots = [
+      { x: -10, y: headY - 14 },
+      { x: -2, y: headY - 18 },
+      { x: 7, y: headY - 14 },
+    ];
 
-    ctx.globalAlpha = 0.32 + attackPulse * 0.44;
-    ctx.strokeStyle = 'rgba(52,20,10,0.72)';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(-2, -16);
-    ctx.quadraticCurveTo(6 + wiggle * 0.3, -20 - wiggle, 10 + reach, -12 + wiggle * 0.4);
-    ctx.stroke();
+    for (let i = 0; i < sourceRoots.length; i++) {
+      const source = sourceRoots[i];
+      const sway = Math.sin((time || 0) * 0.022 + variant + i * 0.9) * (2.6 + attackPulse * 2.8);
+      const tipX = source.x + dirX * strikeReach + perpX * sway;
+      const tipY = source.y + dirY * strikeReach + perpY * sway * 0.5;
+      const midX = source.x + dirX * (10 + attackPulse * 10) + perpX * (6 + sway * 0.4);
+      const midY = source.y + dirY * (10 + attackPulse * 10) + perpY * (4 + sway * 0.3);
 
-    ctx.strokeStyle = 'rgba(165,236,118,0.94)';
-    ctx.lineWidth = 2.1;
-    ctx.beginPath();
-    ctx.moveTo(-2, -16);
-    ctx.quadraticCurveTo(6 + wiggle * 0.2, -19 - wiggle * 0.8, 10 + reach, -12 + wiggle * 0.35);
-    ctx.stroke();
+      ctx.globalAlpha = 0.28 + attackPulse * 0.4;
+      ctx.strokeStyle = 'rgba(52,20,10,0.76)';
+      ctx.lineWidth = 4.2;
+      ctx.beginPath();
+      ctx.moveTo(source.x, source.y);
+      ctx.quadraticCurveTo(midX, midY, tipX, tipY);
+      ctx.stroke();
 
-    const tipX = 10 + reach;
-    const tipY = -12 + wiggle * 0.35;
-    ctx.fillStyle = 'rgba(196,255,152,0.95)';
-    ctx.beginPath();
-    ctx.ellipse(tipX, tipY, 2.8, 2.2, 0, 0, Math.PI * 2);
-    ctx.fill();
+      ctx.strokeStyle = i === 1 ? 'rgba(196,255,152,0.98)' : 'rgba(165,236,118,0.94)';
+      ctx.lineWidth = i === 1 ? 2.5 : 2.1;
+      ctx.beginPath();
+      ctx.moveTo(source.x, source.y);
+      ctx.quadraticCurveTo(midX, midY, tipX, tipY);
+      ctx.stroke();
 
-    ctx.strokeStyle = 'rgba(255,126,152,0.92)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(tipX, tipY);
-    ctx.lineTo(tipX + 4, tipY - 1.6);
-    ctx.moveTo(tipX, tipY);
-    ctx.lineTo(tipX + 4, tipY + 1.6);
-    ctx.stroke();
+      ctx.fillStyle = 'rgba(196,255,152,0.95)';
+      ctx.beginPath();
+      ctx.ellipse(tipX, tipY, 2.8, 2.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      const tongueAngle = Math.atan2(tipY - midY, tipX - midX);
+      ctx.strokeStyle = 'rgba(255,126,152,0.92)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(tipX, tipY);
+      ctx.lineTo(tipX + Math.cos(tongueAngle + 0.28) * 4.2, tipY + Math.sin(tongueAngle + 0.28) * 4.2);
+      ctx.moveTo(tipX, tipY);
+      ctx.lineTo(tipX + Math.cos(tongueAngle - 0.28) * 4.2, tipY + Math.sin(tongueAngle - 0.28) * 4.2);
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
@@ -1583,9 +1785,9 @@ export function drawSphynx(
 ) {
   ctx.save();
   const action = anim?.action ?? 'idle';
-  const animFrame = anim?.animFrame ?? 0;
+  const attackProgress = getAttackProgress(action, anim);
   const facingAngle = anim?.facingAngle ?? 0;
-  const attackPulse = action === 'attack' ? Math.sin((animFrame / 3) * Math.PI) : 0;
+  const attackPulse = Math.sin(attackProgress * Math.PI);
   const dodgePulse = action === 'dodge' ? (0.62 + Math.abs(Math.sin((time || 0) * 0.032 + variant * 0.7)) * 0.38) : 0;
   const specialPulse = action === 'special' ? (0.5 + Math.sin((time || 0) * 0.018 + variant * 0.4) * 0.5) : 0;
   const ultimatePulse = action === 'ultimate' ? (0.5 + Math.sin((time || 0) * 0.022 + variant * 0.3) * 0.5) : 0;

@@ -1,44 +1,23 @@
 import { GameClient } from '../network/gameClient';
-import { WORLD_WIDTH, WORLD_HEIGHT, Obstacle, ExtendedObstacleType } from '../../../shared/src/types';
+import {
+  WORLD_WIDTH,
+  WORLD_HEIGHT,
+  type Obstacle,
+  ResolveMove,
+  getMoveUnitsPerSecond,
+} from '../../../shared/src/world';
+import { type Player } from '../../../shared/src/types';
 
-const MOVE_SPEED = 4;
-const SEND_RATE = 50; // Send position updates every 50ms
+const SEND_RATE = 20; // Send position updates every 20ms
 const MOVE_KEY_CODES = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'KeyA', 'KeyD', 'KeyW', 'KeyS']);
 const DASH_DIRECTION_BLEND = 0.2;
 const DASH_AIM_DISTANCE = 240;
-const AUTHORITATIVE_SNAP_DISTANCE = 48;
+const AUTHORITATIVE_SNAP_DISTANCE = 240;
 const MOBILE_AIM_THRESHOLD = 0.14;
 
-// Player collision half-sizes (must match server constants)
-// Known obstacle half-sizes (use server constants where possible). Include bush and
-// sensible defaults for lake (ellipse handled specially below).
-const OBSTACLE_HALF_W: Record<ExtendedObstacleType, number> = { tomb: 14, dead_tree: 12, dry_branch: 20, bush: 18, lake: 160 };
-const OBSTACLE_HALF_H: Record<ExtendedObstacleType, number> = { tomb: 20, dead_tree: 12, dry_branch: 6, bush: 12, lake: 80 };
-const PLAYER_HALF_W = 14;
-const PLAYER_HALF_H = 20;
-
-function overlapsObstacle(px: number, py: number, obs: Obstacle): boolean {
-  // Lakes and ellipse-shaped obstacles use an elliptical collision test.
-  if (obs.type === 'lake' || obs.shape === 'ellipse' || typeof obs.rx === 'number') {
-    const rx = (obs.rx && obs.rx > 6) ? obs.rx : OBSTACLE_HALF_W['lake'];
-    const ry = (obs.ry && obs.ry > 6) ? obs.ry : OBSTACLE_HALF_H['lake'];
-    // Expand the ellipse by the player's half-size to approximate collision with the player box
-    const ex = rx + PLAYER_HALF_W;
-    const ey = ry + PLAYER_HALF_H;
-    const dx = px - obs.x;
-    const dy = py - obs.y;
-    return (dx * dx) / (ex * ex) + (dy * dy) / (ey * ey) <= 1;
-  }
-
-  // Fallback: axis-aligned box overlap for other obstacle kinds
-  const hw = OBSTACLE_HALF_W[obs.type as ExtendedObstacleType] ?? 10;
-  const hh = OBSTACLE_HALF_H[obs.type as ExtendedObstacleType] ?? 6;
-  return (
-    px + PLAYER_HALF_W > obs.x - hw &&
-    px - PLAYER_HALF_W < obs.x + hw &&
-    py + PLAYER_HALF_H > obs.y - hh &&
-    py - PLAYER_HALF_H < obs.y + hh
-  );
+function IsTyping(event: KeyboardEvent): boolean {
+  const tag = (event.target as HTMLElement).tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA';
 }
 
 export class InputHandler {
@@ -64,6 +43,12 @@ export class InputHandler {
   private lastMobileDirection = { x: 1, y: 0 };
   private ultimateHoldActive = false;
   private inputEnabled = true;
+  private moveSpeedStat = 20;
+  private lastFrameTime = 0;
+  private movementLocked = false;
+  private moveEpoch = -1;
+  private lastSentX = 0;
+  private lastSentY = 0;
 
   private getCursorWorldPoint(): { x: number; y: number } | undefined {
     if (this.screenToWorld && this.hasPointerPosition) {
@@ -97,7 +82,7 @@ export class InputHandler {
     return undefined;
   }
 
-  private castAbility(slot: 'special' | 'ultimate', preferredDirection?: { x: number; y: number }): void {
+  private castAbility(slot: 'hidden' | 'special' | 'ultimate', preferredDirection?: { x: number; y: number }): void {
     if (!this.inputEnabled) return;
     const aim = this.getAbilityAimPoint(preferredDirection);
     if (aim) {
@@ -149,6 +134,11 @@ export class InputHandler {
     }
 
     this.client.sendAttack();
+  }
+
+  private HandleMouseButton(button: number): void {
+    if (button === 0) this.sendBasicAttack();
+    else if (button === 2) this.castAbility('hidden');
   }
 
   private getKeyboardDirection(): { x: number; y: number } {
@@ -257,8 +247,7 @@ export class InputHandler {
 
     window.addEventListener('keydown', (e: KeyboardEvent) => {
       if (!this.inputEnabled) return;
-      const tag = (e.target as HTMLElement).tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (IsTyping(e)) return;
       if (!MOVE_KEY_CODES.has(e.code)) return;
       e.preventDefault();
       this.pressedCodes.add(e.code);
@@ -272,6 +261,8 @@ export class InputHandler {
         return;
       }
 
+      // Space would otherwise press whichever HUD button was clicked last.
+      if (e.code === 'Space' && !IsTyping(e)) e.preventDefault();
       if (e.code === 'KeyE') {
         e.preventDefault();
         this.stopUltimateHold();
@@ -280,11 +271,13 @@ export class InputHandler {
 
     window.addEventListener('keydown', (e: KeyboardEvent) => {
       if (!this.inputEnabled) return;
-      const tag = (e.target as HTMLElement).tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (IsTyping(e)) return;
+      if (e.code === 'Space') e.preventDefault();
       if (e.repeat) return;
 
-      if (e.code === 'KeyQ') {
+      if (e.code === 'Space') {
+        this.sendContextualDodge(this.getCursorWorldPoint());
+      } else if (e.code === 'KeyQ') {
         e.preventDefault();
         this.castAbility('special');
       } else if (e.code === 'KeyE') {
@@ -302,7 +295,7 @@ export class InputHandler {
     });
 
     // Pointer events (touch / pen) — prefer pointer API when available
-    if ((window as any).PointerEvent) {
+    if (typeof window.PointerEvent !== 'undefined') {
       canvas.addEventListener('pointerdown', (e: PointerEvent) => {
         if (!this.inputEnabled) return;
         const rect = canvas.getBoundingClientRect();
@@ -319,21 +312,7 @@ export class InputHandler {
         try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
 
         if (e.pointerType === 'mouse') {
-          if (e.button === 0) {
-            if (this.screenToWorld) {
-              const world = this.screenToWorld(canvasX, canvasY);
-              this.sendContextualDodge(world);
-            } else {
-              this.sendContextualDodge();
-            }
-          } else if (e.button === 2) {
-            if (this.screenToWorld) {
-              const world = this.screenToWorld(canvasX, canvasY);
-              this.sendBasicAttack(world);
-            } else {
-              this.sendBasicAttack();
-            }
-          }
+          this.HandleMouseButton(e.button);
         }
       });
 
@@ -400,7 +379,7 @@ export class InputHandler {
         this.pointerMoved = false;
       });
     } else {
-      // Fallback for mouse-only environments: left click = dodge, right click = attack
+      // Fallback for mouse-only environments: left click = attack, right click = hidden ability
       canvas.addEventListener('mousedown', (e: MouseEvent) => {
         if (!this.inputEnabled) return;
         const rect = canvas.getBoundingClientRect();
@@ -409,21 +388,7 @@ export class InputHandler {
         this.hasPointerPosition = true;
         this.pointerCanvasX = canvasX;
         this.pointerCanvasY = canvasY;
-        if (e.button === 0) {
-          if (this.screenToWorld) {
-            const world = this.screenToWorld(canvasX, canvasY);
-            this.sendContextualDodge(world);
-          } else {
-            this.sendContextualDodge();
-          }
-        } else if (e.button === 2) {
-          if (this.screenToWorld) {
-            const world = this.screenToWorld(canvasX, canvasY);
-            this.sendBasicAttack(world);
-          } else {
-            this.sendBasicAttack();
-          }
-        }
+        this.HandleMouseButton(e.button);
       });
 
       canvas.addEventListener('mousemove', (e: MouseEvent) => {
@@ -443,19 +408,23 @@ export class InputHandler {
     this.update();
   }
 
-  setPosition(x: number, y: number, force = false): void {
-    if (force) {
-      this.playerX = x;
-      this.playerY = y;
-      return;
-    }
+  getPosition(): { x: number; y: number } {
+    return { x: this.playerX, y: this.playerY };
+  }
 
-    // Keep local prediction responsive, but snap when drift is too large
-    // (e.g. after authoritative server dash position changes).
-    const drift = Math.hypot(x - this.playerX, y - this.playerY);
-    if (drift >= AUTHORITATIVE_SNAP_DISTANCE) {
-      this.playerX = x;
-      this.playerY = y;
+  SyncWithServer(player: Player): void {
+    this.moveSpeedStat = player.statSpeed;
+    this.movementLocked = player.movementLocked;
+
+    const displaced = player.moveEpoch !== this.moveEpoch;
+    this.moveEpoch = player.moveEpoch;
+
+    const drift = Math.hypot(player.x - this.playerX, player.y - this.playerY);
+    if (displaced || this.movementLocked || drift >= AUTHORITATIVE_SNAP_DISTANCE) {
+      this.playerX = player.x;
+      this.playerY = player.y;
+      this.lastSentX = player.x;
+      this.lastSentY = player.y;
     }
   }
 
@@ -523,6 +492,11 @@ export class InputHandler {
     this.triggerMobileDodge();
   }
 
+  TriggerMobileHidden(direction: { x: number; y: number; magnitude: number }): void {
+    const aim = direction.magnitude >= MOBILE_AIM_THRESHOLD ? direction : this.lastMobileDirection;
+    this.castAbility('hidden', aim);
+  }
+
   triggerMobileSpecial(): void {
     if (!this.inputEnabled) return;
     this.castAbility('special');
@@ -584,19 +558,18 @@ export class InputHandler {
     }
   }
 
-  // Called by the main loop when server state updates arrive so we know
-  // whether the local player is currently dashing (server authoritative)
-  setLocalAction(action: string): void {
-    // no-op: we keep this handler so callers can inform us of the server-side action,
-    // but local movement isn't blocked by it in this client implementation.
-    void action;
-  }
+  private update(frameTime = performance.now()): void {
+    const dtMs = this.lastFrameTime > 0
+      ? Math.max(0, Math.min(90, frameTime - this.lastFrameTime))
+      : 1000 / 60;
+    this.lastFrameTime = frameTime;
 
-  private update(): void {
-    if (!this.inputEnabled) {
-      requestAnimationFrame(() => this.update());
+    if (!this.inputEnabled || this.movementLocked) {
+      requestAnimationFrame((t) => this.update(t));
       return;
     }
+
+    const moveStep = getMoveUnitsPerSecond(this.moveSpeedStat) * dtMs / 1000;
 
     let dx = 0;
     let dy = 0;
@@ -604,74 +577,66 @@ export class InputHandler {
     const hasMobileMove = this.mobileControlsEnabled && Math.hypot(this.mobileMoveX, this.mobileMoveY) > 0.01;
 
     if (hasMobileMove) {
-      dx += this.mobileMoveX * MOVE_SPEED;
-      dy += this.mobileMoveY * MOVE_SPEED;
+      dx += this.mobileMoveX * moveStep;
+      dy += this.mobileMoveY * moveStep;
     }
 
     const keyboard = this.getKeyboardDirection();
     const hasKeyboardInput = !hasMobileMove && (keyboard.x !== 0 || keyboard.y !== 0);
     if (!hasMobileMove) {
-      dx += keyboard.x * MOVE_SPEED;
-      dy += keyboard.y * MOVE_SPEED;
+      dx += keyboard.x * moveStep;
+      dy += keyboard.y * moveStep;
     }
 
     // Pointer drag -> continuous movement toward pointer (touch/pen)
     let hasPointerInput = false;
-    if (!this.mobileControlsEnabled && this.pointerDown && this.pointerMoved && this.screenToWorld) {
+    if (!this.mobileControlsEnabled && this.pointerType !== 'mouse' && this.pointerDown && this.pointerMoved && this.screenToWorld) {
       const world = this.screenToWorld(this.pointerCanvasX, this.pointerCanvasY);
       const dirX = world.x - this.playerX;
       const dirY = world.y - this.playerY;
       const mag = Math.hypot(dirX, dirY);
       if (mag > 0.5) {
         hasPointerInput = true;
-        dx += (dirX / mag) * MOVE_SPEED;
-        dy += (dirY / mag) * MOVE_SPEED;
+        dx += (dirX / mag) * moveStep;
+        dy += (dirY / mag) * moveStep;
       }
     }
 
     // If mixed inputs almost cancel each other, keep keyboard intent to avoid
     // getting stuck while trying to combine movement controls.
-    if (!hasMobileMove && hasKeyboardInput && hasPointerInput && Math.hypot(dx, dy) < MOVE_SPEED * 0.25) {
-      dx = keyboard.x * MOVE_SPEED;
-      dy = keyboard.y * MOVE_SPEED;
+    if (!hasMobileMove && hasKeyboardInput && hasPointerInput && Math.hypot(dx, dy) < moveStep * 0.25) {
+      dx = keyboard.x * moveStep;
+      dy = keyboard.y * moveStep;
     }
 
     // Keep speed stable when mixing keyboard and pointer input at the same time.
     const inputMag = Math.hypot(dx, dy);
-    if (inputMag > MOVE_SPEED && inputMag > 0.001) {
-      const scale = MOVE_SPEED / inputMag;
+    if (inputMag > moveStep && inputMag > 0.001) {
+      const scale = moveStep / inputMag;
       dx *= scale;
       dy *= scale;
     }
 
-    // Player movement should never be blocked by unhandled inputs or continuous dodges (requirement #4)
-    // Therefore we do not early-return when localAction === 'dodge'. Movement still applies locally.
-
     if (dx !== 0 || dy !== 0) {
-      const newX = Math.max(0, Math.min(WORLD_WIDTH, this.playerX + dx));
-      const newY = Math.max(0, Math.min(WORLD_HEIGHT, this.playerY + dy));
-
-      const fullBlocked = this.obstacles.some(o => overlapsObstacle(newX, newY, o));
-      if (!fullBlocked) {
-        this.playerX = newX;
-        this.playerY = newY;
-      } else {
-        // Sliding: try each axis independently
-        if (!this.obstacles.some(o => overlapsObstacle(newX, this.playerY, o))) {
-          this.playerX = newX;
-        }
-        if (!this.obstacles.some(o => overlapsObstacle(this.playerX, newY, o))) {
-          this.playerY = newY;
-        }
-      }
-
-      const now = Date.now();
-      if (now - this.lastSendTime >= SEND_RATE) {
-        this.client.sendMove(this.playerX, this.playerY);
-        this.lastSendTime = now;
-      }
+      const target = {
+        x: Math.max(0, Math.min(WORLD_WIDTH, this.playerX + dx)),
+        y: Math.max(0, Math.min(WORLD_HEIGHT, this.playerY + dy)),
+      };
+      const resolved = ResolveMove({ x: this.playerX, y: this.playerY }, target, this.obstacles);
+      this.playerX = resolved.x;
+      this.playerY = resolved.y;
     }
 
-    requestAnimationFrame(() => this.update());
+    // Checked outside the input branch so the final position is sent after stopping.
+    const now = Date.now();
+    const hasUnsentMove = this.playerX !== this.lastSentX || this.playerY !== this.lastSentY;
+    if (hasUnsentMove && now - this.lastSendTime >= SEND_RATE) {
+      this.client.sendMove(this.playerX, this.playerY, this.moveEpoch);
+      this.lastSentX = this.playerX;
+      this.lastSentY = this.playerY;
+      this.lastSendTime = now;
+    }
+
+    requestAnimationFrame((t) => this.update(t));
   }
 }

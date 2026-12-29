@@ -1,9 +1,10 @@
 import { WebSocket } from 'ws';
 import { GameStateManager } from './gameState';
-import { broadcast, broadcastVisibleGameState } from './index';
-import { AbilitySlot, ClientToServerEvent } from '../../shared/src/types';
-import { CREEP_STATS, isCreepDesign, randomCreepDesign } from '../../shared/src/creepStats';
-import { CREEP_KITS, createEmptyCooldowns } from '../../shared/src/abilityCatalog';
+import { broadcast, broadcastVisibleGameState, MAX_PLAYERS } from './index';
+import { type AbilitySlot } from '../../shared/src/combat';
+import { CREEP_KITS, createEmptyCooldowns } from '../../shared/src/combat';
+import { CREEP_STATS, isCreepDesign, randomCreepDesign } from '../../shared/src/creeps';
+import { ClientToServerEvent } from '../../shared/src/types';
 
 const CHAT_COOLDOWN_MS = 1000; // 1 second between chat messages
 const NICKNAME_MAX_LENGTH = 20;
@@ -49,6 +50,11 @@ export function handleClientMessage(
       // Check if player already joined
       if (gameState.getPlayer(playerId)) return;
 
+      if (gameState.getPlayerCount() >= MAX_PLAYERS) {
+        ws.send(JSON.stringify({ type: 'server_full' }));
+        return;
+      }
+
       // If this is the first active player in the room, boot a fresh world state.
       if (gameState.getPlayerCount() === 0) {
         gameState.resetSessionState();
@@ -83,6 +89,13 @@ export function handleClientMessage(
         deathStartedAtMs: 0,
         deathDeadlineMs: 0,
         pvpEnabled: false,
+        moveEpoch: 0,
+        movementLocked: false,
+        hiddenAbilityId: null,
+        enhancements: {},
+        damageMultiplier: 1,
+        pendingPicks: 0,
+        ascensionOffer: null,
       };
 
       gameState.addPlayer(player);
@@ -105,7 +118,7 @@ export function handleClientMessage(
       const player = gameState.getPlayer(playerId);
       if (!player) return;
       if (player.isDead) return;
-      gameState.updatePlayerPosition(playerId, message.x, message.y);
+      gameState.updatePlayerPosition(playerId, message.x, message.y, message.epoch);
       break;
     }
 
@@ -121,9 +134,7 @@ export function handleClientMessage(
       const player = gameState.getPlayer(playerId);
       if (!player) return;
       if (player.isDead) return;
-      const tx = (message as any).x;
-      const ty = (message as any).y;
-      castAndAnimate(gameState, playerId, 'dodge', tx, ty);
+      castAndAnimate(gameState, playerId, 'dodge', message.x, message.y);
       break;
     }
 
@@ -147,6 +158,11 @@ export function handleClientMessage(
         gameState.releaseHeldAbility(playerId, message.slot);
         broadcastVisibleGameState();
       }
+      break;
+    }
+
+    case 'ascension_pick': {
+      if (gameState.PickAscension(playerId, message.cardIndex)) broadcastVisibleGameState();
       break;
     }
 
