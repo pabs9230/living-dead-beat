@@ -1,4 +1,4 @@
-import { ExtendedObstacleType, Obstacle } from '../types';
+import { ExtendedObstacleType, Obstacle, WORLD_HEIGHT, WORLD_WIDTH } from '../types';
 
 const AUTHORITATIVE_OBSTACLE_HALF_WIDTHS: Record<ExtendedObstacleType, number> = {
   tomb: 14,
@@ -66,4 +66,21 @@ export function ResolveMove(
   if (isFree(to.x, from.y)) return { x: to.x, y: from.y };
   if (isFree(from.x, to.y)) return { x: from.x, y: to.y };
   return { x: from.x, y: from.y };
+}
+
+// The furthest free point of a dash, or null when there is no room to move.
+export function ResolveDash(
+  from: { x: number; y: number },
+  toward: { x: number; y: number },
+  distance: number,
+  obstacles: Obstacle[]
+): { x: number; y: number } | null {
+  const length = Math.hypot(toward.x - from.x, toward.y - from.y);
+  if (length <= 0.001) return null;
+  for (let d = distance; d > 0; d -= 4) {
+    const x = Math.max(0, Math.min(WORLD_WIDTH, Math.round(from.x + (toward.x - from.x) / length * d)));
+    const y = Math.max(0, Math.min(WORLD_HEIGHT, Math.round(from.y + (toward.y - from.y) / length * d)));
+    if (!obstacles.some((o) => OverlapsObstacle(x, y, o))) return { x, y };
+  }
+  return null;
 }

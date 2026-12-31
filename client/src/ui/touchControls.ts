@@ -1,9 +1,8 @@
 import { type AbilitySlot } from '../../../shared/src/combat';
 import { isTouchDevice } from '../domains/controls/device';
 
-type MoveVector = { x: number; y: number; magnitude: number };
 export type AimVector = { x: number; y: number; magnitude: number };
-export type TouchButtonBehavior = 'directional-tilt' | 'directional-release' | 'tap' | 'hold';
+export type TouchSlot = Extract<AbilitySlot, 'hidden' | 'special' | 'ultimate'>;
 
 type AbilityButtonState = {
   status: 'ready' | 'cooling' | 'casting';
@@ -12,420 +11,246 @@ type AbilityButtonState = {
 };
 
 type TouchControlsCallbacks = {
-  onMove: (vector: MoveVector) => void;
-  onAttack: (vector: AimVector) => void;
-  onDodge: (vector: AimVector) => void;
-  onHidden: (vector: AimVector) => void;
-  onSkillPlaceholder: (slot: 1 | 2, vector: AimVector) => void;
-  onSkillHoldStart?: (slot: 1 | 2, vector: AimVector) => void;
-  onSkillHoldEnd?: (slot: 1 | 2) => void;
+  onMove: (vector: AimVector) => void;
+  onAttack: () => void;
+  onDash: (direction: AimVector) => void;
+  onCast: (slot: TouchSlot, vector: AimVector) => void;
+  onUltimateHold: (isHolding: boolean) => void;
 };
 
-const ZERO_AIM: AimVector = { x: 0, y: 0, magnitude: 0 };
-const TILT_TRIGGER_THRESHOLD = 0.36;
+type Gesture = { pointerId: number; startX: number; startY: number; hasDashed: boolean; holdTimer: number; attackTimer: number };
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
+const ZERO_AIM: AimVector = { x: 0, y: 0, magnitude: 0 };
+const JOYSTICK_RADIUS = 44;
+const JOYSTICK_DEAD_ZONE = 0.15;
+// Tilting this much already moves at full speed.
+const JOYSTICK_FULL_TILT = 0.55;
+const SWIPE_DISTANCE = 30;
+const HOLD_DELAY_MS = 180;
+const HOLD_ATTACK_INTERVAL_MS = 120;
+const HINT_MS = 6000;
+
+function GetVector(dx: number, dy: number, radius: number): AimVector {
+  const distance = Math.hypot(dx, dy);
+  if (distance <= 0.001) return ZERO_AIM;
+  return { x: dx / distance, y: dy / distance, magnitude: Math.min(1, distance / radius) };
 }
 
+// The left half of the screen is a joystick that appears under the thumb.
+// On the right half a tap attacks, holding keeps attacking and a swipe dashes.
 export class TouchControls {
   static isTouchDevice(): boolean {
     return isTouchDevice();
   }
 
-  private root: HTMLDivElement;
-  private leftPad: HTMLDivElement;
-  private stick: HTMLDivElement;
-  private toast: HTMLDivElement;
-  private callbacks: TouchControlsCallbacks;
+  private readonly root = document.createElement('div');
+  private readonly joystick = document.createElement('div');
+  private readonly stick = document.createElement('div');
+  private readonly attackGuide = document.createElement('div');
+  private readonly dashState = document.createElement('div');
+  private readonly hint = document.createElement('div');
+  private readonly buttons: Record<TouchSlot, HTMLButtonElement>;
+  private readonly listeners = new AbortController();
   private joystickPointerId: number | null = null;
-  private joystickCenterX = 0;
-  private joystickCenterY = 0;
-  private currentVector: MoveVector = { x: 0, y: 0, magnitude: 0 };
-  private abilityButtons: Record<AbilitySlot, HTMLButtonElement>;
-  private buttonBehaviors: Record<AbilitySlot, TouchButtonBehavior> = {
-    basic: 'directional-tilt',
-    hidden: 'directional-tilt',
-    dodge: 'directional-tilt',
-    special: 'directional-release',
-    ultimate: 'hold',
-  };
-  private destroyFns: Array<() => void> = [];
-  private toastTimeout: number | null = null;
-  private recalcJoystickCenter?: () => void;
+  private joystickX = 0;
+  private joystickY = 0;
+  private gesture: Gesture | null = null;
+  private isUltimateHeld = false;
 
-  constructor(parent: HTMLElement, callbacks: TouchControlsCallbacks) {
-    this.callbacks = callbacks;
-
-    this.root = document.createElement('div');
+  constructor(parent: HTMLElement, private readonly surface: HTMLElement, private readonly callbacks: TouchControlsCallbacks) {
     this.root.id = 'touch-controls';
-
-    const leftZone = document.createElement('div');
-    leftZone.className = 'touch-zone touch-zone-left';
-    this.leftPad = document.createElement('div');
-    this.leftPad.className = 'touch-joystick';
-    this.stick = document.createElement('div');
+    this.joystick.className = 'touch-joystick';
     this.stick.className = 'touch-stick';
-    this.leftPad.appendChild(this.stick);
-    leftZone.appendChild(this.leftPad);
+    this.attackGuide.className = 'touch-attack';
+    this.attackGuide.textContent = 'Attack';
+    this.dashState.className = 'touch-dash';
+    this.hint.className = 'touch-toast';
+    this.hint.textContent = 'Right side: tap to attack, hold to keep attacking, swipe to dash';
+    this.joystick.appendChild(this.stick);
 
-    const rightZone = document.createElement('div');
-    rightZone.className = 'touch-zone touch-zone-right';
-
-    const dodgeBtn = this.createActionButton('touch-btn-dodge', 'Dodge', 'DOD');
-    const attackBtn = this.createActionButton('touch-btn-attack', 'Attack', 'ATK');
-    const hiddenBtn = this.createActionButton('touch-btn-hidden', 'Hidden', 'HID');
-    const skill1Btn = this.createActionButton('touch-btn-skill', 'Special', 'S1');
-    const skill2Btn = this.createActionButton('touch-btn-skill', 'Ultimate', 'S2');
-
-    this.abilityButtons = {
-      basic: attackBtn,
-      hidden: hiddenBtn,
-      dodge: dodgeBtn,
-      special: skill1Btn,
-      ultimate: skill2Btn,
+    const buttonZone = document.createElement('div');
+    buttonZone.className = 'touch-buttons';
+    this.buttons = {
+      hidden: this.CreateButton('hidden', 'Hidden'),
+      special: this.CreateButton('special', 'Special'),
+      ultimate: this.CreateButton('ultimate', 'Ultimate'),
     };
-
-    rightZone.appendChild(dodgeBtn);
-    rightZone.appendChild(attackBtn);
-    rightZone.appendChild(hiddenBtn);
-    rightZone.appendChild(skill1Btn);
-    rightZone.appendChild(skill2Btn);
-
-    this.toast = document.createElement('div');
-    this.toast.className = 'touch-toast';
-
-    this.root.appendChild(leftZone);
-    this.root.appendChild(rightZone);
-    this.root.appendChild(this.toast);
+    buttonZone.append(this.buttons.hidden, this.buttons.special, this.buttons.ultimate, this.dashState);
+    this.root.append(this.joystick, this.attackGuide, buttonZone, this.hint);
     parent.appendChild(this.root);
 
-    this.bindJoystick();
-    this.bindAbilityButton('basic', attackBtn);
-    this.bindAbilityButton('hidden', hiddenBtn);
-    this.bindAbilityButton('dodge', dodgeBtn);
-    this.bindAbilityButton('special', skill1Btn);
-    this.bindAbilityButton('ultimate', skill2Btn);
-
-    this.setButtonBehavior('basic', 'directional-tilt');
-    this.setButtonBehavior('hidden', 'directional-tilt');
-    this.setButtonBehavior('dodge', 'directional-tilt');
-    this.setButtonBehavior('special', 'directional-release');
-    this.setButtonBehavior('ultimate', this.callbacks.onSkillHoldStart ? 'hold' : 'tap');
-
-    this.updateAbilityState('basic', { status: 'ready', text: 'Ready', fillRatio: 0 });
-    this.updateAbilityState('hidden', { status: 'ready', text: 'Ready', fillRatio: 0 });
-    this.updateAbilityState('dodge', { status: 'ready', text: 'Ready', fillRatio: 0 });
-    this.updateAbilityState('special', { status: 'ready', text: 'Ready', fillRatio: 0 });
-    this.updateAbilityState('ultimate', { status: 'ready', text: 'Ready', fillRatio: 0 });
+    const options = { signal: this.listeners.signal };
+    surface.addEventListener('pointerdown', (e) => this.OnPointerDown(e), options);
+    surface.addEventListener('pointermove', (e) => this.OnPointerMove(e), options);
+    surface.addEventListener('pointerup', (e) => this.OnPointerEnd(e, true), options);
+    surface.addEventListener('pointercancel', (e) => this.OnPointerEnd(e, false), options);
   }
 
   destroy(): void {
-    for (const fn of this.destroyFns) fn();
-    this.destroyFns = [];
-    if (this.toastTimeout !== null) {
-      window.clearTimeout(this.toastTimeout);
-      this.toastTimeout = null;
-    }
-    this.recalcJoystickCenter = undefined;
+    this.listeners.abort();
+    this.StopGesture();
     this.root.remove();
   }
 
-  refreshLayout(): void {
-    this.recalcJoystickCenter?.();
+  ShowHint(): void {
+    this.hint.classList.add('visible');
+    window.setTimeout(() => this.hint.classList.remove('visible'), HINT_MS);
   }
 
-  setButtonBehavior(slot: AbilitySlot, behavior: TouchButtonBehavior): void {
-    this.buttonBehaviors[slot] = behavior;
-    const button = this.abilityButtons[slot];
-    button.classList.remove('mode-directional-tilt', 'mode-directional-release', 'mode-tap', 'mode-hold');
-    button.classList.add(`mode-${behavior}`);
+  // The bat channels its ultimate for as long as the button is held.
+  SetUltimateHeld(isHeld: boolean): void {
+    this.isUltimateHeld = isHeld;
   }
 
   updateAbilityState(slot: AbilitySlot, state: AbilityButtonState): void {
-    const button = this.abilityButtons[slot];
-    if (!button) return;
+    if (slot === 'dodge') {
+      this.dashState.textContent = state.status === 'cooling' ? `Dash ${state.text}` : 'Dash ready';
+      this.dashState.classList.toggle('cooling', state.status === 'cooling');
+    }
+    if (slot === 'basic' || slot === 'dodge') return;
 
-    const clampedFill = clamp(state.fillRatio, 0, 1);
+    const button = this.buttons[slot];
     button.classList.remove('ready', 'cooling', 'casting');
     button.classList.add(state.status);
-    button.classList.toggle('touch-btn-disabled', state.status !== 'ready');
-
-    const fill = button.querySelector('.touch-btn-fill') as HTMLDivElement | null;
-    const cooldown = button.querySelector('.touch-btn-cooldown') as HTMLDivElement | null;
-    if (fill) fill.style.height = `${Math.round(clampedFill * 100)}%`;
-    if (cooldown) cooldown.textContent = state.text;
+    (button.querySelector('.touch-btn-fill') as HTMLElement).style.height = `${Math.round(state.fillRatio * 100)}%`;
+    (button.querySelector('.touch-btn-cooldown') as HTMLElement).textContent = state.status === 'cooling' ? state.text : '';
   }
 
-  showPlaceholder(slot: 1 | 2): void {
-    this.toast.textContent = `Skill ${slot}: Proximamente`;
-    this.toast.classList.add('visible');
-    if (this.toastTimeout !== null) window.clearTimeout(this.toastTimeout);
-    this.toastTimeout = window.setTimeout(() => {
-      this.toast.classList.remove('visible');
-      this.toastTimeout = null;
-    }, 900);
+  private OnPointerDown(e: PointerEvent): void {
+    // Laptops with a touch screen keep using the mouse as on desktop.
+    if (e.pointerType === 'mouse') return;
+    e.preventDefault();
+    const rect = this.surface.getBoundingClientRect();
+    if (e.clientX - rect.left < rect.width / 2) {
+      if (this.joystickPointerId !== null) return;
+      this.joystickPointerId = e.pointerId;
+      this.joystickX = e.clientX;
+      this.joystickY = e.clientY;
+      this.MoveJoystick(e);
+    } else {
+      if (this.gesture) return;
+      const holdTimer = window.setTimeout(() => this.StartAttacking(), HOLD_DELAY_MS);
+      this.gesture = { pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, hasDashed: false, holdTimer, attackTimer: 0 };
+      const parentRect = this.root.getBoundingClientRect();
+      this.attackGuide.classList.add('active');
+      this.attackGuide.style.left = `${e.clientX - parentRect.left}px`;
+      this.attackGuide.style.top = `${e.clientY - parentRect.top}px`;
+    }
+    this.surface.setPointerCapture(e.pointerId);
   }
 
-  private createActionButton(extraClass: string, label: string, shortLabel: string): HTMLButtonElement {
+  private OnPointerMove(e: PointerEvent): void {
+    if (e.pointerId === this.joystickPointerId) this.MoveJoystick(e);
+    const gesture = this.gesture;
+    if (e.pointerId !== gesture?.pointerId || gesture.hasDashed || gesture.attackTimer) return;
+    const dx = e.clientX - gesture.startX;
+    const dy = e.clientY - gesture.startY;
+    if (Math.hypot(dx, dy) < SWIPE_DISTANCE) return;
+    window.clearTimeout(gesture.holdTimer);
+    gesture.hasDashed = true;
+    this.callbacks.onDash(GetVector(dx, dy, SWIPE_DISTANCE));
+  }
+
+  private OnPointerEnd(e: PointerEvent, isRelease: boolean): void {
+    if (e.pointerId === this.joystickPointerId) {
+      this.joystickPointerId = null;
+      this.joystick.classList.remove('active');
+      this.joystick.removeAttribute('style');
+      this.stick.removeAttribute('style');
+      this.callbacks.onMove(ZERO_AIM);
+    }
+    if (e.pointerId !== this.gesture?.pointerId) return;
+    const isTap = isRelease && !this.gesture.hasDashed && !this.gesture.attackTimer;
+    this.StopGesture();
+    if (isTap) this.callbacks.onAttack();
+  }
+
+  private StartAttacking(): void {
+    if (!this.gesture) return;
+    this.callbacks.onAttack();
+    this.gesture.attackTimer = window.setInterval(() => this.callbacks.onAttack(), HOLD_ATTACK_INTERVAL_MS);
+  }
+
+  private StopGesture(): void {
+    window.clearTimeout(this.gesture?.holdTimer);
+    window.clearInterval(this.gesture?.attackTimer);
+    this.gesture = null;
+    this.attackGuide.classList.remove('active');
+    this.attackGuide.removeAttribute('style');
+  }
+
+  private MoveJoystick(e: PointerEvent): void {
+    let dx = e.clientX - this.joystickX;
+    let dy = e.clientY - this.joystickY;
+    const vector = GetVector(dx, dy, JOYSTICK_RADIUS);
+    // The base follows a thumb that goes too far, so turning back responds at once.
+    const excess = Math.hypot(dx, dy) - JOYSTICK_RADIUS;
+    if (excess > 0) {
+      this.joystickX += vector.x * excess;
+      this.joystickY += vector.y * excess;
+      dx = vector.x * JOYSTICK_RADIUS;
+      dy = vector.y * JOYSTICK_RADIUS;
+    }
+
+    const parentRect = this.root.getBoundingClientRect();
+    this.joystick.classList.add('active');
+    this.joystick.style.left = `${this.joystickX - parentRect.left}px`;
+    this.joystick.style.top = `${this.joystickY - parentRect.top}px`;
+    this.stick.style.transform = `translate(${dx}px, ${dy}px)`;
+    this.callbacks.onMove(vector.magnitude < JOYSTICK_DEAD_ZONE
+      ? ZERO_AIM
+      : { ...vector, magnitude: Math.min(1, vector.magnitude / JOYSTICK_FULL_TILT) });
+  }
+
+  private CreateButton(slot: TouchSlot, label: string): HTMLButtonElement {
     const button = document.createElement('button');
     button.type = 'button';
-    button.className = `touch-btn ${extraClass}`;
-
-    const fill = document.createElement('div');
-    fill.className = 'touch-btn-fill';
-
-    const slash = document.createElement('div');
-    slash.className = 'touch-btn-slash';
-
-    const key = document.createElement('div');
-    key.className = 'touch-btn-key';
-    key.textContent = shortLabel;
-
-    const name = document.createElement('div');
-    name.className = 'touch-btn-label';
-    name.textContent = label;
-
-    const cooldown = document.createElement('div');
-    cooldown.className = 'touch-btn-cooldown';
-    cooldown.textContent = 'Ready';
-
-    const aim = document.createElement('div');
-    aim.className = 'touch-btn-aim';
-
-    button.appendChild(fill);
-    button.appendChild(slash);
-    button.appendChild(key);
-    button.appendChild(name);
-    button.appendChild(cooldown);
-    button.appendChild(aim);
-
+    button.className = `touch-btn touch-btn-${slot}`;
+    for (const part of ['fill', 'label', 'cooldown', 'aim']) {
+      const element = document.createElement('div');
+      element.className = `touch-btn-${part}`;
+      if (part === 'label') element.textContent = label;
+      button.appendChild(element);
+    }
+    this.BindButton(slot, button);
     return button;
   }
 
-  private resetButtonAim(button: HTMLButtonElement): void {
-    button.style.setProperty('--aim-x', '0px');
-    button.style.setProperty('--aim-y', '0px');
-    button.classList.remove('aiming');
-  }
+  // A tap aims by itself; dragging before the release chooses the direction.
+  private BindButton(slot: TouchSlot, button: HTMLButtonElement): void {
+    let pointerId: number | null = null;
+    let startX = 0;
+    let startY = 0;
+    let vector = ZERO_AIM;
+    let isHolding = false;
 
-  private computeButtonVector(button: HTMLButtonElement, clientX: number, clientY: number): AimVector {
-    const rect = button.getBoundingClientRect();
-    const centerX = rect.left + rect.width / 2;
-    const centerY = rect.top + rect.height / 2;
-    const dx = clientX - centerX;
-    const dy = clientY - centerY;
-    const dist = Math.hypot(dx, dy);
-    const radius = Math.max(28, Math.min(rect.width, rect.height) * 0.54);
-    const clampedDist = Math.min(radius, dist);
-
-    let nx = 0;
-    let ny = 0;
-    if (dist > 0.001) {
-      nx = dx / dist;
-      ny = dy / dist;
-    }
-
-    const tx = nx * clampedDist;
-    const ty = ny * clampedDist;
-    button.style.setProperty('--aim-x', `${tx.toFixed(1)}px`);
-    button.style.setProperty('--aim-y', `${ty.toFixed(1)}px`);
-    button.classList.toggle('aiming', clampedDist > radius * 0.16);
-
-    return {
-      x: nx,
-      y: ny,
-      magnitude: clamp(clampedDist / radius, 0, 1),
-    };
-  }
-
-  private emitActivate(slot: AbilitySlot, vector: AimVector): void {
-    if (slot === 'basic') {
-      this.callbacks.onAttack(vector);
-      return;
-    }
-    if (slot === 'hidden') {
-      this.callbacks.onHidden(vector);
-      return;
-    }
-    if (slot === 'dodge') {
-      this.callbacks.onDodge(vector);
-      return;
-    }
-    if (slot === 'special') {
-      this.callbacks.onSkillPlaceholder(1, vector);
-      return;
-    }
-    this.callbacks.onSkillPlaceholder(2, vector);
-  }
-
-  private emitHoldStart(slot: 'special' | 'ultimate', vector: AimVector): void {
-    if (slot === 'special') {
-      this.callbacks.onSkillHoldStart?.(1, vector);
-      return;
-    }
-    this.callbacks.onSkillHoldStart?.(2, vector);
-  }
-
-  private emitHoldEnd(slot: 'special' | 'ultimate'): void {
-    if (slot === 'special') {
-      this.callbacks.onSkillHoldEnd?.(1);
-      return;
-    }
-    this.callbacks.onSkillHoldEnd?.(2);
-  }
-
-  private bindAbilityButton(
-    slot: AbilitySlot,
-    button: HTMLButtonElement
-  ): void {
-    let activePointerId: number | null = null;
-    let currentVector: AimVector = ZERO_AIM;
-    let tiltTriggered = false;
-    let holdStarted = false;
-
-    const pointerDown = (e: PointerEvent) => {
+    button.addEventListener('pointerdown', (e) => {
       e.preventDefault();
-      e.stopPropagation();
-      activePointerId = e.pointerId;
-      tiltTriggered = false;
-      holdStarted = false;
-      try { button.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+      if (pointerId !== null) return;
+      pointerId = e.pointerId;
+      startX = e.clientX;
+      startY = e.clientY;
+      vector = ZERO_AIM;
+      button.setPointerCapture(e.pointerId);
       button.classList.add('pressed');
-      currentVector = this.computeButtonVector(button, e.clientX, e.clientY);
-
-      const behavior = this.buttonBehaviors[slot];
-      if (behavior === 'tap') {
-        this.emitActivate(slot, ZERO_AIM);
-      } else if (behavior === 'hold' && (slot === 'special' || slot === 'ultimate')) {
-        this.emitHoldStart(slot, ZERO_AIM);
-        holdStarted = true;
-      } else if (behavior === 'directional-tilt' && currentVector.magnitude >= TILT_TRIGGER_THRESHOLD) {
-        this.emitActivate(slot, currentVector);
-        tiltTriggered = true;
-      }
+      isHolding = slot === 'ultimate' && this.isUltimateHeld;
+      if (isHolding) this.callbacks.onUltimateHold(true);
+    });
+    button.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== pointerId || isHolding) return;
+      vector = GetVector(e.clientX - startX, e.clientY - startY, JOYSTICK_RADIUS);
+      button.style.setProperty('--aim-x', `${vector.x * vector.magnitude * JOYSTICK_RADIUS}px`);
+      button.style.setProperty('--aim-y', `${vector.y * vector.magnitude * JOYSTICK_RADIUS}px`);
+      button.classList.toggle('aiming', vector.magnitude > JOYSTICK_DEAD_ZONE);
+    });
+    const Finish = (e: PointerEvent, isRelease: boolean) => {
+      if (e.pointerId !== pointerId) return;
+      pointerId = null;
+      button.classList.remove('pressed', 'aiming');
+      if (isHolding) this.callbacks.onUltimateHold(false);
+      else if (isRelease) this.callbacks.onCast(slot, vector);
     };
-
-    const pointerMove = (e: PointerEvent) => {
-      if (activePointerId === null || e.pointerId !== activePointerId) return;
-      e.preventDefault();
-      currentVector = this.computeButtonVector(button, e.clientX, e.clientY);
-
-      const behavior = this.buttonBehaviors[slot];
-      if (behavior === 'directional-tilt' && !tiltTriggered && currentVector.magnitude >= TILT_TRIGGER_THRESHOLD) {
-        this.emitActivate(slot, currentVector);
-        tiltTriggered = true;
-      }
-    };
-
-    const release = (e: PointerEvent) => {
-      if (activePointerId === null || e.pointerId !== activePointerId) return;
-      e.preventDefault();
-      e.stopPropagation();
-      try { button.releasePointerCapture(e.pointerId); } catch (_) { /* ignore */ }
-
-      const behavior = this.buttonBehaviors[slot];
-      if (behavior === 'directional-release') {
-        this.emitActivate(slot, currentVector);
-      } else if (behavior === 'hold' && holdStarted && (slot === 'special' || slot === 'ultimate')) {
-        this.emitHoldEnd(slot);
-      }
-
-      activePointerId = null;
-      tiltTriggered = false;
-      holdStarted = false;
-      currentVector = ZERO_AIM;
-      button.classList.remove('pressed');
-      this.resetButtonAim(button);
-    };
-
-    button.addEventListener('pointerdown', pointerDown);
-    button.addEventListener('pointermove', pointerMove);
-    button.addEventListener('pointerup', release);
-    button.addEventListener('pointercancel', release);
-    button.addEventListener('lostpointercapture', release);
-    this.destroyFns.push(() => button.removeEventListener('pointerdown', pointerDown));
-    this.destroyFns.push(() => button.removeEventListener('pointermove', pointerMove));
-    this.destroyFns.push(() => button.removeEventListener('pointerup', release));
-    this.destroyFns.push(() => button.removeEventListener('pointercancel', release));
-    this.destroyFns.push(() => button.removeEventListener('lostpointercapture', release));
-  }
-
-  private bindJoystick(): void {
-    const recalcCenter = () => {
-      const rect = this.leftPad.getBoundingClientRect();
-      this.joystickCenterX = rect.left + rect.width / 2;
-      this.joystickCenterY = rect.top + rect.height / 2;
-    };
-    this.recalcJoystickCenter = recalcCenter;
-
-    const onPointerDown = (e: PointerEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (this.joystickPointerId !== null) return;
-      recalcCenter();
-      this.joystickPointerId = e.pointerId;
-      try { this.leftPad.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
-      this.updateJoystick(e.clientX, e.clientY);
-    };
-
-    const onPointerMove = (e: PointerEvent) => {
-      if (e.pointerId !== this.joystickPointerId) return;
-      e.preventDefault();
-      this.updateJoystick(e.clientX, e.clientY);
-    };
-
-    const finishPointer = (e: PointerEvent) => {
-      if (e.pointerId !== this.joystickPointerId) return;
-      e.preventDefault();
-      try { this.leftPad.releasePointerCapture(e.pointerId); } catch (_) { /* ignore */ }
-      this.joystickPointerId = null;
-      this.currentVector = { x: 0, y: 0, magnitude: 0 };
-      this.stick.style.transform = 'translate(0px, 0px)';
-      this.callbacks.onMove(this.currentVector);
-    };
-
-    this.leftPad.addEventListener('pointerdown', onPointerDown);
-    this.leftPad.addEventListener('pointermove', onPointerMove);
-    this.leftPad.addEventListener('pointerup', finishPointer);
-    this.leftPad.addEventListener('pointercancel', finishPointer);
-    this.leftPad.addEventListener('lostpointercapture', finishPointer);
-    window.addEventListener('resize', recalcCenter);
-    (window as Window & { visualViewport?: VisualViewport }).visualViewport?.addEventListener?.('resize', recalcCenter);
-    screen.orientation?.addEventListener?.('change', recalcCenter);
-
-    this.destroyFns.push(() => this.leftPad.removeEventListener('pointerdown', onPointerDown));
-    this.destroyFns.push(() => this.leftPad.removeEventListener('pointermove', onPointerMove));
-    this.destroyFns.push(() => this.leftPad.removeEventListener('pointerup', finishPointer));
-    this.destroyFns.push(() => this.leftPad.removeEventListener('pointercancel', finishPointer));
-    this.destroyFns.push(() => this.leftPad.removeEventListener('lostpointercapture', finishPointer));
-    this.destroyFns.push(() => window.removeEventListener('resize', recalcCenter));
-    this.destroyFns.push(() => (window as Window & { visualViewport?: VisualViewport }).visualViewport?.removeEventListener?.('resize', recalcCenter));
-    this.destroyFns.push(() => screen.orientation?.removeEventListener?.('change', recalcCenter));
-
-    recalcCenter();
-  }
-
-  private updateJoystick(clientX: number, clientY: number): void {
-    const radius = 44;
-    const dx = clientX - this.joystickCenterX;
-    const dy = clientY - this.joystickCenterY;
-    const dist = Math.hypot(dx, dy);
-    const clampedDist = Math.min(radius, dist);
-
-    let nx = 0;
-    let ny = 0;
-    if (dist > 0.001) {
-      nx = dx / dist;
-      ny = dy / dist;
-    }
-
-    const translatedX = nx * clampedDist;
-    const translatedY = ny * clampedDist;
-    this.stick.style.transform = `translate(${translatedX}px, ${translatedY}px)`;
-
-    const magnitude = clamp(clampedDist / radius, 0, 1);
-    this.currentVector = { x: nx, y: ny, magnitude };
-    this.callbacks.onMove(this.currentVector);
+    button.addEventListener('pointerup', (e) => Finish(e, true));
+    button.addEventListener('pointercancel', (e) => Finish(e, false));
   }
 }

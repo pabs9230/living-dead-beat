@@ -62,13 +62,16 @@ export class AscensionScreen {
 
 	Update(player: Player | undefined, session: SessionStateMeta | undefined): void {
 		const remainingMs = session?.ascensionRemainingMs ?? null;
-		this.root.hidden = remainingMs === null || !player || player.isDead;
-		if (this.root.hidden || remainingMs === null || !player) return;
+		// Late arrivals choose in the lobby, without a time limit.
+		const hasTimer = remainingMs !== null;
+		this.root.hidden = !player || player.isDead || (!hasTimer && !player.ascensionOffer);
+		if (this.root.hidden || !player) return;
 
-		const seconds = Math.ceil(remainingMs / 1000);
+		const seconds = Math.ceil((remainingMs ?? 0) / 1000);
+		const timer = hasTimer ? ` · ${seconds}s` : '';
 		const extraPicks = player.pendingPicks > 1 ? ` · ${player.pendingPicks} picks left` : '';
 		this.status.textContent = player.ascensionOffer
-			? `Choose one · ${seconds}s${extraPicks}`
+			? `Choose one${timer}${extraPicks}`
 			: `Next wave in ${seconds}s`;
 
 		const offer = JSON.stringify([player.ascensionOffer, player.pendingPicks]);

@@ -21,7 +21,7 @@ export const HIDDEN_STRATEGIES: Record<HiddenAbilityId, HiddenStrategy> = {
 	dune_wave: (cast) => cast.Line(190, 90, 160, { push: 60 }),
 	quicksand: (cast) => cast.Zone({ center: cast.AimWithin(180), radius: 100, durationMs: 3000, ticks: 6, percent: 45, slowMs: 700 }),
 	sandstorm: (cast) => cast.Zone({ radius: 140, durationMs: 4000, ticks: 8, percent: 50, slowMs: 700 }),
-	sun_dart: (cast) => cast.Line(300, 26, 120, { maxTargets: 2 }),
+	sun_dart: (cast) => cast.Line(300, 26, 120),
 	scarab_volley: (cast) => cast.Seek(3, 320, 75),
 	ray_of_ra: (cast) => cast.Line(380, 50, 270),
 	second_sun: (cast) => {
@@ -42,9 +42,7 @@ export const HIDDEN_STRATEGIES: Record<HiddenAbilityId, HiddenStrategy> = {
 		if (!cast.Seek(9, 200, 45, {}, 100)) return false;
 		cast.game.AddStatus(cast.caster, 'untouchable', 900);
 	},
-	shadow_claw: (cast) => {
-		cast.Line(260, 30, 100, { maxTargets: 1 });
-	},
+	shadow_claw: (cast) => cast.Line(260, 30, 100),
 	afterimage: (cast) => {
 		const center = { x: cast.caster.x, y: cast.caster.y };
 		cast.game.AddDecoy(center, 1500);
@@ -65,7 +63,7 @@ export const HIDDEN_STRATEGIES: Record<HiddenAbilityId, HiddenStrategy> = {
 	needle_paw: (cast) => {
 		const target = cast.GetNearby(84)[0];
 		if (!target) return false;
-		cast.ShowLine(84, 12, GetAngle(cast.caster, target));
+		cast.ShowLine(84, 12, GetAngle(cast.caster, target), [target]);
 		cast.Hit([target], 70, { bleed: 60 });
 	},
 	open_vein: (cast) => cast.Line(140, 40, 80, { bleed: 100 }),
@@ -80,7 +78,7 @@ export const HIDDEN_STRATEGIES: Record<HiddenAbilityId, HiddenStrategy> = {
 	},
 
 	// Medusa
-	venom_spit: (cast) => cast.Line(280, 28, 110, { poison: 40, maxTargets: 1 }),
+	venom_spit: (cast) => cast.Line(280, 28, 110, { poison: 40 }),
 	acid_pool: (cast) => cast.Zone({ center: cast.AimWithin(200), radius: 80, durationMs: 3000, ticks: 6, percent: 35 }),
 	toxic_bloom: (cast) => cast.Circle(cast.AimWithin(180), 110, 0, { toxic: 200 }),
 	plague_basin: (cast) => cast.Zone({
@@ -92,12 +90,14 @@ export const HIDDEN_STRATEGIES: Record<HiddenAbilityId, HiddenStrategy> = {
 		const hits = new Map<CombatTarget, number>();
 		for (const offset of SHARD_ANGLES) {
 			const angle = cast.angle + offset;
-			const target = cast.GetLineTargets(240, 16, angle)[0];
-			const previousHits = target ? hits.get(target) ?? 0 : 0;
-			cast.ShowLine(240, 10, angle);
-			if (!target || previousHits >= 3) continue;
-			hits.set(target, previousHits + 1);
-			cast.Hit([target], 60);
+			const targets = cast.GetLineTargets(240, 16, angle);
+			cast.ShowLine(240, 10, angle, targets);
+			for (const target of targets) {
+				const previousHits = hits.get(target) ?? 0;
+				if (previousHits >= 3) continue;
+				hits.set(target, previousHits + 1);
+				cast.Hit([target], 60);
+			}
 		}
 	},
 	cracked_idol: (cast) => cast.Cone(170, 70, 200, { GetExtraPercent: (target) => FindStatus(target, 'petrify') ? 100 : 0 }),

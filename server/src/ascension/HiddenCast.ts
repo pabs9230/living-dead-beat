@@ -1,5 +1,5 @@
 import { AbilityEffect, Player, WORLD_HEIGHT, WORLD_WIDTH } from '../../../shared/src/types';
-import { HiddenPath } from '../../../shared/src/ascension';
+import { HiddenAbility } from '../../../shared/src/ascension';
 import { CombatApi, CombatTarget, GetAngle, GetDistance, IsAlive, Point } from './combat_api';
 
 const BOLT_UNITS_PER_MS = 1.2;
@@ -14,7 +14,6 @@ export interface HitOptions {
 	toxic?: number;
 	healRatio?: number;
 	healCap?: number;
-	maxTargets?: number;
 	GetExtraPercent?: (target: CombatTarget) => number;
 }
 
@@ -36,7 +35,7 @@ export class HiddenCast {
 		readonly caster: Player,
 		private readonly aim: Point,
 		private readonly scale: number,
-		private readonly theme: HiddenPath,
+		private readonly ability: HiddenAbility,
 	) {
 		this.angle = GetAngle(caster, aim);
 	}
@@ -53,7 +52,7 @@ export class HiddenCast {
 		const { game, caster } = this;
 		const stat = caster.statDamage / 100;
 		let dealt = 0;
-		for (const target of targets.slice(0, options.maxTargets)) {
+		for (const target of targets) {
 			if (percent > 0) dealt += game.DealDamage(caster, target, stat * (percent + (options.GetExtraPercent?.(target) ?? 0)), 'hidden');
 			if (!IsAlive(target)) continue;
 			if (options.slowMs) game.Slow(target, options.slowMs);
@@ -81,19 +80,23 @@ export class HiddenCast {
 		this.Hit(this.game.TargetsInCone(this.caster, this.angle, reach, arc), percent, options);
 	}
 
-	Line(length: number, width: number, percent: number, options?: HitOptions, angle = this.angle): void {
-		const reach = length * this.scale;
-		const targets = this.GetLineTargets(length, width, angle);
-		this.Show({ shape: 'line', x: this.caster.x, y: this.caster.y, angle, length: reach, width, durationMs: FLASH_MS });
+	Line(length: number, width: number, percent: number, options?: HitOptions): void {
+		const targets = this.GetLineTargets(length, width);
+		this.ShowLine(length, width, this.angle, targets);
 		this.Hit(targets, percent, options);
 	}
 
+	// The closest targets first, up to the maxHits of the ability.
 	GetLineTargets(length: number, width: number, angle = this.angle): CombatTarget[] {
-		return this.SortByDistance(this.game.TargetsInLine(this.caster, this.caster, angle, length * this.scale, width), this.caster);
+		const inLine = this.game.TargetsInLine(this.caster, this.caster, angle, length * this.scale, width);
+		return this.SortByDistance(inLine, this.caster).slice(0, this.ability.maxHits);
 	}
 
-	ShowLine(length: number, width: number, angle: number): void {
-		this.Show({ shape: 'line', x: this.caster.x, y: this.caster.y, angle, length: length * this.scale, width, durationMs: FLASH_MS });
+	// A shot that ran out of hits is drawn only as far as the last target it reached.
+	ShowLine(length: number, width: number, angle: number, targets: CombatTarget[]): void {
+		const isStopped = targets.length === this.ability.maxHits;
+		const reach = isStopped ? GetDistance(this.caster, targets[targets.length - 1]) : length * this.scale;
+		this.Show({ shape: 'line', x: this.caster.x, y: this.caster.y, angle, length: reach, width, durationMs: FLASH_MS });
 	}
 
 	// Targets near the caster, the closest to the cursor first.
@@ -173,6 +176,6 @@ export class HiddenCast {
 	}
 
 	private Show(effect: Omit<AbilityEffect, 'id' | 'expiresAtMs' | 'theme'>): void {
-		this.game.AddEffect({ ...effect, theme: this.theme });
+		this.game.AddEffect({ ...effect, theme: this.ability.path });
 	}
 }

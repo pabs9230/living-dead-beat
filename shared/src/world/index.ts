@@ -14,6 +14,7 @@ export {
 } from './movement';
 export {
   OverlapsObstacle,
+  ResolveDash,
   ResolveMove,
   PLAYER_COLLISION_HALF_HEIGHT,
   PLAYER_COLLISION_HALF_WIDTH,

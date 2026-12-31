@@ -1,15 +1,16 @@
-import { LoginScreen } from './ui/loginScreen';
+import { LoginScreen, type LobbyRequest } from './ui/loginScreen';
 import { GameClient } from './network/gameClient';
 import { GameRenderer } from './rendering/renderer';
 import { InputHandler } from './input/inputHandler';
 import { AscensionScreen } from './ui/AscensionScreen';
-import { AimVector, TouchControls } from './ui/touchControls';
-import { getTouchAbilityBehavior } from './domains/controls/touchAbilityBehavior';
+import { LobbyScreen } from './ui/LobbyScreen';
+import { Tutorial } from './ui/Tutorial';
+import { TouchControls } from './ui/touchControls';
+import { DescribeEnhancements } from './domains/creeps/presentation';
 import { isTouchDevice, isViewportPortrait, readViewportSnapshot, type ViewportSnapshot } from './domains/controls/device';
 import { type AbilitySlot } from '../../shared/src/combat';
-import { type CreepDesign } from '../../shared/src/creeps';
-import { ENHANCEMENTS, type EnhancementId, HIDDEN_ABILITIES } from '../../shared/src/ascension';
-import { GameState, Player, WORLD_WIDTH, WORLD_HEIGHT, SessionStateMeta, RankingEntry } from '../../shared/src/types';
+import { HIDDEN_ABILITIES } from '../../shared/src/ascension';
+import { GameState, Player, WORLD_WIDTH, WORLD_HEIGHT, SessionStateMeta, RankingEntry, type LobbyError } from '../../shared/src/types';
 
 const LOGIN_SOUNDTRACK_URL = new URL('../living_dead_bits.wav', import.meta.url).href;
 
@@ -38,6 +39,11 @@ function buildWsUrl(): string {
 const WS_URL = buildWsUrl();
 const SITE_LOAD_TIMEOUT_MS = 20000;
 const MATCH_LOAD_TIMEOUT_MS = 5000;
+const LOBBY_ERRORS: Record<LobbyError, string> = {
+  not_found: 'There is no lobby with that code.',
+  lobby_full: 'That lobby is full.',
+  server_full: 'Too many lobbies are open. Please try again later.',
+};
 const ABILITY_ORDER: AbilitySlot[] = ['basic', 'hidden', 'dodge', 'special', 'ultimate'];
 
 // The timeout keeps a stalled download or connection from trapping the player on the loading screen.
@@ -112,10 +118,15 @@ function main(): void {
   let client: GameClient | null = null;
   let hasConnected = false;
   let joinRequested = false;
-  let pendingJoin: { nickname: string; creepDesign: CreepDesign } | null = null;
+  let pendingRequest: LobbyRequest | null = null;
 
   let markLobbyReady = () => {};
   const lobbyReady = new Promise<void>((resolve) => { markLobbyReady = resolve; });
+
+  const SendRequest = (target: GameClient, { code, nickname, creepDesign }: LobbyRequest) => {
+    if (code === null) target.CreateLobby(nickname, creepDesign);
+    else target.JoinLobby(code, nickname, creepDesign);
+  };
 
   const connectLobbyClient = () => {
     hasConnected = false;
@@ -125,30 +136,29 @@ function main(): void {
     nextClient.onConnected(() => {
       if (client !== nextClient) return;
       hasConnected = true;
-      if (pendingJoin) {
-        nextClient.join(pendingJoin.nickname, pendingJoin.creepDesign);
-      }
+      if (pendingRequest) SendRequest(nextClient, pendingRequest);
     });
 
-    nextClient.onGameStateUpdate((state) => {
+    nextClient.OnLobbyList(({ lobbies, rankingTop }) => {
       if (client !== nextClient || joinRequested) return;
-      loginScreen.updateLobbyState(state);
+      loginScreen.UpdateLobbies(lobbies, rankingTop);
       markLobbyReady();
     });
 
     nextClient.onJoinSuccess((playerId, state) => {
       if (client !== nextClient) return;
       joinRequested = true;
-      pendingJoin = null;
+      const isTutorial = Boolean(pendingRequest?.isTutorial);
+      pendingRequest = null;
       loginScreen.hide();
-      showGame(playerId, nextClient, state);
+      showGame(playerId, nextClient, state, isTutorial);
     });
 
-    nextClient.onServerFull(() => {
+    nextClient.OnLobbyError((reason) => {
       if (client !== nextClient) return;
       loginScreen.setLoading(false);
-      loginScreen.setError('Server is full (10/10 players). Please try again later.');
-      pendingJoin = null;
+      loginScreen.setError(LOBBY_ERRORS[reason]);
+      pendingRequest = null;
     });
 
     nextClient.onError(() => {
@@ -165,24 +175,22 @@ function main(): void {
   void ShowLoadingUntil([loginScreen.LoadSoundtrack(), lobbyReady], SITE_LOAD_TIMEOUT_MS)
     .then(() => loginScreen.FocusNickname());
 
-  loginScreen.onJoin((nickname: string, creepDesign: CreepDesign) => {
+  loginScreen.OnEnter((request) => {
     void ensureMobileLandscape();
     loginScreen.setLoading(true);
     loginScreen.setError('');
-    pendingJoin = { nickname, creepDesign };
+    pendingRequest = request;
 
     if (!client) {
       connectLobbyClient();
       return;
     }
 
-    if (hasConnected) {
-      client.join(nickname, creepDesign);
-    }
+    if (hasConnected) SendRequest(client, request);
   });
 }
 
-function showGame(playerId: string, client: GameClient, initialState: GameState): void {
+function showGame(playerId: string, client: GameClient, initialState: GameState, isTutorial: boolean): void {
   const gameScreen = document.getElementById('game-screen') as HTMLDivElement;
   const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
   const hudToggleBtn = document.getElementById('hud-toggle') as HTMLButtonElement | null;
@@ -196,8 +204,10 @@ function showGame(playerId: string, client: GameClient, initialState: GameState)
   const sessionDifficultyEl = document.getElementById('session-difficulty') as HTMLSpanElement | null;
   const rankingListEl = document.getElementById('ranking-list') as HTMLUListElement | null;
   const deathOverlay = document.getElementById('death-overlay') as HTMLDivElement | null;
-  const deathReenterBtn = document.getElementById('death-reenter-btn') as HTMLButtonElement | null;
+  const deathStayBtn = document.getElementById('death-stay-btn') as HTMLButtonElement | null;
   const deathExitBtn = document.getElementById('death-exit-btn') as HTMLButtonElement | null;
+  const gameOverOverlay = document.getElementById('game-over-overlay') as HTMLDivElement;
+  const gameOverResult = document.getElementById('game-over-result') as HTMLDivElement;
   const isTouchGame = TouchControls.isTouchDevice();
   const minimapEnabled = Boolean(minimapCanvas);
   const mobileSimplifiedMinimap = isTouchGame;
@@ -256,14 +266,17 @@ function showGame(playerId: string, client: GameClient, initialState: GameState)
     const viewport = getGameplayViewportSnapshot();
     const viewportW = viewport.width;
     const viewportH = viewport.height;
-    const isLandscape = viewportW >= viewportH;
-    const padding = isTouchGame ? (isLandscape ? 10 : 22) : 48;
+    const padding = 48;
     const maxW = Math.max(200, Math.min(viewportW - padding, WORLD_WIDTH));
     const maxH = Math.max(160, Math.min(viewportH - padding, WORLD_HEIGHT));
     const worldAspect = WORLD_WIDTH / WORLD_HEIGHT;
     let targetW = maxW;
     let targetH = Math.round(targetW / worldAspect);
-    if (targetH > maxH) {
+    if (isTouchGame) {
+      // Small screens need every pixel they have.
+      targetW = Math.min(viewportW, WORLD_WIDTH);
+      targetH = Math.min(viewportH, WORLD_HEIGHT);
+    } else if (targetH > maxH) {
       targetH = maxH;
       targetW = Math.round(targetH * worldAspect);
     }
@@ -296,10 +309,9 @@ function showGame(playerId: string, client: GameClient, initialState: GameState)
   let latestState = initialState;
   let latestLocalPlayer: Player | null = null;
   let localDeathActive = false;
-  let deathChoiceLocked = false;
+  let isGhostMode = false;
   let minimapVisible = minimapEnabled;
-  let hudCollapsed = false;
-  let wasCompactTouchHud = false;
+  let hudCollapsed = isTouchGame;
 
   if (abilityHud) {
     for (const slot of ABILITY_ORDER) {
@@ -324,15 +336,6 @@ function showGame(playerId: string, client: GameClient, initialState: GameState)
   };
 
   let touchControls: TouchControls | null = null;
-  const applyTouchAbilityBehavior = () => {
-    if (!touchControls) return;
-    const cfg = getTouchAbilityBehavior(latestLocalPlayer?.design);
-    touchControls.setButtonBehavior('basic', 'directional-tilt');
-    touchControls.setButtonBehavior('dodge', 'directional-tilt');
-    touchControls.setButtonBehavior('special', cfg.special);
-    touchControls.setButtonBehavior('ultimate', cfg.ultimate);
-  };
-
   const applyAbilityKeyLabels = () => {
     for (const slot of ABILITY_ORDER) {
       const root = abilitySlotEls.get(slot);
@@ -511,22 +514,13 @@ function showGame(playerId: string, client: GameClient, initialState: GameState)
   const updateHudToggleUi = () => {
     if (!hudToggleBtn) return;
     const showingHud = !hudCollapsed;
-    hudToggleBtn.textContent = showingHud ? 'Hide HUD' : 'Show HUD';
+    hudToggleBtn.textContent = showingHud ? '✕ Close' : '☰ Menu';
     hudToggleBtn.setAttribute('aria-pressed', showingHud ? 'true' : 'false');
   };
 
   const syncResponsiveHudMode = () => {
-    const viewport = getGameplayViewportSnapshot();
-    const compactTouchHud = isTouchGame && (viewport.width <= 960 || viewport.height <= 620);
-    gameScreen.classList.toggle('compact-touch-hud', compactTouchHud);
-    if (compactTouchHud && !wasCompactTouchHud) {
-      hudCollapsed = true;
-    }
-    if (!compactTouchHud) {
-      hudCollapsed = false;
-    }
-    wasCompactTouchHud = compactTouchHud;
-    gameScreen.classList.toggle('hud-collapsed', compactTouchHud && hudCollapsed);
+    gameScreen.classList.toggle('compact-touch-hud', isTouchGame);
+    gameScreen.classList.toggle('hud-collapsed', hudCollapsed);
     updateHudToggleUi();
   };
 
@@ -597,23 +591,24 @@ function showGame(playerId: string, client: GameClient, initialState: GameState)
     pvpToggleBtn.disabled = localDeathActive;
   };
 
-  const setDeathScreenActive = (active: boolean, deadlineMs?: number) => {
-    void deadlineMs;
+  const setDeathScreenActive = (active: boolean) => {
     localDeathActive = active;
     gameScreen.classList.toggle('death-active', active);
     if (deathOverlay) deathOverlay.style.display = active ? '' : 'none';
     inputHandler.setInputEnabled(!active);
     setChatInputEnabled(!active);
     updatePvpToggleUi();
+  };
 
-    if (active) {
-      deathChoiceLocked = false;
-      if (deathReenterBtn) deathReenterBtn.disabled = false;
-      if (deathExitBtn) deathExitBtn.disabled = false;
-      return;
-    }
+  const SetGhostMode = (active: boolean) => {
+    isGhostMode = active;
+    gameScreen.classList.toggle('ghost-mode', active);
+  };
 
-    deathChoiceLocked = false;
+  const UpdateDeath = (isDead: boolean) => {
+    if (!isDead && isGhostMode) SetGhostMode(false);
+    const needsChoice = isDead && !isGhostMode;
+    if (needsChoice !== localDeathActive) setDeathScreenActive(needsChoice);
   };
 
   const updateAbilityHud = () => {
@@ -677,35 +672,13 @@ function showGame(playerId: string, client: GameClient, initialState: GameState)
 
   if (TouchControls.isTouchDevice()) {
     gameScreen.classList.add('touch-ui-active');
-    inputHandler.setMobileControlsEnabled(true);
-    touchControls = new TouchControls(gameScreen, {
-      onMove: (vector) => {
-        inputHandler.setMobileMoveVector(vector.x, vector.y, vector.magnitude);
-      },
-      onAttack: (vector: AimVector) => {
-        inputHandler.triggerMobileAttackWithDirection(vector);
-      },
-      onDodge: (vector: AimVector) => {
-        inputHandler.triggerMobileDodgeWithDirection(vector);
-      },
-      onHidden: (vector: AimVector) => {
-        inputHandler.TriggerMobileHidden(vector);
-      },
-      onSkillPlaceholder: (slot, vector: AimVector) => {
-        if (slot === 1) {
-          inputHandler.triggerMobileSpecialWithDirection(vector);
-        } else {
-          inputHandler.triggerMobileUltimateCastWithDirection(vector);
-        }
-      },
-      onSkillHoldStart: (slot, vector: AimVector) => {
-        if (slot === 2) inputHandler.triggerMobileUltimateHoldWithDirection(vector);
-      },
-      onSkillHoldEnd: (slot) => {
-        if (slot === 2) inputHandler.triggerMobileUltimateRelease();
-      },
+    touchControls = new TouchControls(gameScreen, canvas, {
+      onMove: (vector) => inputHandler.setMobileMoveVector(vector),
+      onAttack: () => inputHandler.AttackNearest(),
+      onDash: (direction) => inputHandler.DashTowards(direction),
+      onCast: (slot, vector) => inputHandler.CastWithTouch(slot, vector),
+      onUltimateHold: (isHolding) => inputHandler.HoldUltimate(isHolding),
     });
-    applyTouchAbilityBehavior();
   }
 
   hudToggleBtn?.addEventListener('click', () => {
@@ -719,32 +692,46 @@ function showGame(playerId: string, client: GameClient, initialState: GameState)
     client.sendPvpToggle(!latestLocalPlayer.pvpEnabled);
   });
 
-  deathReenterBtn?.addEventListener('click', () => {
-    if (deathChoiceLocked) return;
-    deathChoiceLocked = true;
-    if (deathReenterBtn) deathReenterBtn.disabled = true;
-    if (deathExitBtn) deathExitBtn.disabled = true;
-    client.sendReenter();
+  deathStayBtn?.addEventListener('click', () => {
+    SetGhostMode(true);
+    setDeathScreenActive(false);
   });
+  deathExitBtn?.addEventListener('click', returnToCreepSelection);
 
-  deathExitBtn?.addEventListener('click', () => {
-    if (deathChoiceLocked) return;
-    deathChoiceLocked = true;
-    returnToCreepSelection();
+  const lobbyScreen = new LobbyScreen(gameScreen, {
+    SelectCreep: (design) => client.SelectCreep(design),
+    SetPublic: (isPublic) => client.SetLobbyPublic(isPublic),
+    Start: () => client.StartLobby(),
+    Enter: () => client.EnterMatch(),
+    Leave: returnToCreepSelection,
   });
+  const tutorial = isTutorial ? new Tutorial(gameScreen, returnToCreepSelection) : null;
+  if (tutorial) lobbyScreen.SetMinimized(true);
+  let hasSeenTouchHint = false;
+  client.OnLobbyUpdate(({ lobby, rankingTop }) => {
+    lobbyScreen.Update(lobby, playerId);
+    updateRankingHud(rankingTop);
+    if (hasSeenTouchHint || gameScreen.classList.contains('in-lobby')) return;
+    hasSeenTouchHint = true;
+    touchControls?.ShowHint();
+  });
+  client.OnGameOver(({ mapName, cycles }) => {
+    const progress = cycles === 0 ? 'before clearing a map' : `after clearing ${cycles} ${cycles === 1 ? 'map' : 'maps'}`;
+    gameOverResult.textContent = `Your team fell in ${mapName} ${progress}.`;
+    gameOverOverlay.hidden = false;
+  });
+  document.getElementById('game-over-btn')?.addEventListener('click', () => { gameOverOverlay.hidden = true; });
 
   const localPlayer = initialState.players[playerId];
   if (localPlayer) {
     latestLocalPlayer = localPlayer;
     inputHandler.SyncWithServer(localPlayer);
-    applyTouchAbilityBehavior();
     updateLocalStatsHud(localPlayer);
     updateAbilityHud();
     updatePvpToggleUi();
   }
   updatePvpToggleUi();
   updateSessionHud(initialState.session);
-  updateRankingHud(initialState.rankingTop);
   if (minimapEnabled) drawMinimap(initialState);
   inputHandler.updateObstacles(initialState.obstacles);
   const initialCount = document.getElementById('player-count');
@@ -757,20 +744,17 @@ function showGame(playerId: string, client: GameClient, initialState: GameState)
     latestState = state;
     renderer.updateState(state);
     updateSessionHud(state.session);
-    updateRankingHud(state.rankingTop);
     if (minimapEnabled) drawMinimap(state);
     inputHandler.updateObstacles(state.obstacles);
+    inputHandler.UpdateTargets(Object.values(state.enemies));
     const local = state.players[playerId];
     ascensionScreen.Update(local, state.session);
     if (local) {
       latestLocalPlayer = local;
       inputHandler.SyncWithServer(local);
-      if (local.isDead) {
-        setDeathScreenActive(true, local.deathDeadlineMs);
-      } else if (localDeathActive) {
-        setDeathScreenActive(false);
-      }
-      applyTouchAbilityBehavior();
+      tutorial?.Update(local);
+      UpdateDeath(local.isDead);
+      touchControls?.SetUltimateHeld(local.design === 'bat');
       updateLocalStatsHud(local);
       updateAbilityHud();
       updatePvpToggleUi();
@@ -908,7 +892,6 @@ function showGame(playerId: string, client: GameClient, initialState: GameState)
   const syncViewportLayout = () => {
     resizeCanvasToFit();
     renderer.syncCanvasMetrics();
-    touchControls?.refreshLayout();
     syncResponsiveHudMode();
     if (minimapEnabled) drawMinimap(latestState);
   };
@@ -991,10 +974,7 @@ function updateLocalStatsHud(player: Player): void {
 
   const ascensionsEl = document.getElementById('stat-ascensions');
   if (!ascensionsEl) return;
-  const taken = Object.entries(player.enhancements) as [EnhancementId, number][];
-  ascensionsEl.textContent = taken
-    .map(([id, stacks]) => stacks > 1 ? `${ENHANCEMENTS[id].name} x${stacks}` : ENHANCEMENTS[id].name)
-    .join(', ');
+  ascensionsEl.textContent = DescribeEnhancements(player.enhancements);
 }
 
 function addChatMessage(nickname: string, text: string): void {

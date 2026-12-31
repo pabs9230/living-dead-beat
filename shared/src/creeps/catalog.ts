@@ -17,6 +17,8 @@ export const CREEP_DESIGNS: CreepDesign[] = [
   'sphynx',
 ];
 
+const WIP_CREEPS: CreepDesign[] = ['ghost', 'vampire', 'zombie'];
+
 export const CREEP_STATS: Record<CreepDesign, CreepStatsProfile> = {
   ghost: { maxHealth: 75, damage: 16, speed: 32, dodge: 24 },
   bat: { maxHealth: 62, damage: 18, speed: 38, dodge: 26 },
@@ -29,6 +31,10 @@ export const CREEP_STATS: Record<CreepDesign, CreepStatsProfile> = {
 
 export function isCreepDesign(value: unknown): value is CreepDesign {
   return typeof value === 'string' && CREEP_DESIGNS.includes(value as CreepDesign);
+}
+
+export function IsPlayableCreep(value: unknown): value is CreepDesign {
+  return isCreepDesign(value) && !WIP_CREEPS.includes(value);
 }
 
 export function randomCreepDesign(): CreepDesign {

@@ -1,22 +1,21 @@
-import { WebSocket } from 'ws';
-import { GameStateManager } from './gameState';
-import { broadcast, broadcastVisibleGameState, MAX_PLAYERS } from './index';
 import { type AbilitySlot } from '../../shared/src/combat';
-import { CREEP_KITS, createEmptyCooldowns } from '../../shared/src/combat';
-import { CREEP_STATS, isCreepDesign, randomCreepDesign } from '../../shared/src/creeps';
-import { ClientToServerEvent } from '../../shared/src/types';
+import { IsPlayableCreep } from '../../shared/src/creeps';
+import { ClientToServerEvent, LobbyError } from '../../shared/src/types';
+import { Lobby } from './lobby/Lobby';
+import { LobbyManager } from './lobby/LobbyManager';
+import { PlayerProfile } from './lobby/player_factory';
 
 const CHAT_COOLDOWN_MS = 1000; // 1 second between chat messages
 const NICKNAME_MAX_LENGTH = 20;
 const CHAT_MAX_LENGTH = 200;
 const ACTION_ANIMATION_DURATION_MS = 600;
 const chatCooldowns = new Map<string, number>();
-const NUM_SPRITE_VARIANTS = 4;
 
-function castAndAnimate(gameState: GameStateManager, playerId: string, slot: AbilitySlot, x?: number, y?: number): boolean {
+function castAndAnimate(lobby: Lobby, playerId: string, slot: AbilitySlot, x?: number, y?: number): void {
+  const gameState = lobby.GetGame(playerId);
   const success = gameState.tryCastAbility(playerId, slot, x, y);
-  if (!success) return false;
-  broadcastVisibleGameState();
+  if (!success) return;
+  lobby.SendState();
   const player = gameState.getPlayer(playerId);
   const castDuration = player?.castState?.castDurationMs ?? ACTION_ANIMATION_DURATION_MS;
   const resetDelay = Math.max(ACTION_ANIMATION_DURATION_MS, castDuration);
@@ -26,90 +25,56 @@ function castAndAnimate(gameState: GameStateManager, playerId: string, slot: Abi
     if (p && p.action !== 'move') {
       p.action = 'idle';
       p.castState = null;
-      broadcastVisibleGameState();
+      lobby.SendState();
     }
   }, resetDelay);
-  return true;
 }
 
-export function handleClientMessage(
-  playerId: string,
-  message: ClientToServerEvent,
-  gameState: GameStateManager,
-  clients: Map<string, WebSocket>
-): void {
-  const ws = clients.get(playerId);
-  if (!ws) return;
+function ReadProfile(id: string, nickname: unknown, design: unknown): PlayerProfile | null {
+  if (typeof nickname !== 'string' || !IsPlayableCreep(design)) return null;
+  const trimmed = nickname.trim().slice(0, NICKNAME_MAX_LENGTH);
+  return trimmed ? { id, nickname: trimmed, design } : null;
+}
 
+export function ForgetClient(playerId: string, lobbies: LobbyManager): void {
+  lobbies.Leave(playerId);
+  chatCooldowns.delete(playerId);
+}
+
+export function handleClientMessage(playerId: string, message: ClientToServerEvent, lobbies: LobbyManager): void {
+  const lobby = lobbies.Get(playerId);
+  if (!lobby) {
+    let error: LobbyError | null = null;
+    if (message.type === 'lobby_create') {
+      const profile = ReadProfile(playerId, message.nickname, message.creepDesign);
+      if (profile) error = lobbies.Create(profile);
+    } else if (message.type === 'lobby_join') {
+      const profile = ReadProfile(playerId, message.nickname, message.creepDesign);
+      if (profile && typeof message.code === 'string') error = lobbies.Join(message.code, profile);
+    }
+    if (error) lobbies.Send(playerId, { type: 'lobby_error', reason: error });
+    return;
+  }
+
+  const gameState = lobby.GetGame(playerId);
   switch (message.type) {
-    case 'player_join': {
-      if (!message.nickname || typeof message.nickname !== 'string') return;
-      const nickname = message.nickname.trim().slice(0, NICKNAME_MAX_LENGTH);
-      if (!nickname) return;
+    case 'lobby_select_creep': {
+      if (IsPlayableCreep(message.creepDesign)) lobby.SelectCreep(playerId, message.creepDesign);
+      break;
+    }
 
-      // Check if player already joined
-      if (gameState.getPlayer(playerId)) return;
+    case 'lobby_set_public': {
+      if (typeof message.isPublic === 'boolean') lobby.SetPublic(playerId, message.isPublic);
+      break;
+    }
 
-      if (gameState.getPlayerCount() >= MAX_PLAYERS) {
-        ws.send(JSON.stringify({ type: 'server_full' }));
-        return;
-      }
+    case 'lobby_start': {
+      lobby.Start(playerId);
+      break;
+    }
 
-      // If this is the first active player in the room, boot a fresh world state.
-      if (gameState.getPlayerCount() === 0) {
-        gameState.resetSessionState();
-      }
-
-      // Assign selected (or random) creep design and derive visual stats.
-      const chosenDesign = isCreepDesign(message.creepDesign) ? message.creepDesign : randomCreepDesign();
-      const stats = CREEP_STATS[chosenDesign];
-      const kit = CREEP_KITS[chosenDesign];
-      // Choose a safe spawn position from game state (avoids obstacles/players)
-      const spawn = gameState.findSpawnPosition();
-      const player = {
-        id: playerId,
-        nickname,
-        x: spawn.x,
-        y: spawn.y,
-        action: 'idle' as const,
-        spriteVariant: Math.floor(Math.random() * NUM_SPRITE_VARIANTS),
-        design: chosenDesign,
-        colorIdx: Math.floor(Math.random() * 4),
-        maxHealth: stats.maxHealth,
-        health: stats.maxHealth,
-        statDamage: stats.damage,
-        statSpeed: stats.speed,
-        statDodge: stats.dodge,
-        lastActionTime: 0,
-        role: kit.role,
-        activeCooldowns: createEmptyCooldowns(),
-        activeStatuses: [],
-        castState: null,
-        isDead: false,
-        deathStartedAtMs: 0,
-        deathDeadlineMs: 0,
-        pvpEnabled: false,
-        moveEpoch: 0,
-        movementLocked: false,
-        hiddenAbilityId: null,
-        enhancements: {},
-        damageMultiplier: 1,
-        pendingPicks: 0,
-        ascensionOffer: null,
-      };
-
-      gameState.addPlayer(player);
-
-      // Send join success to the joining player
-      ws.send(JSON.stringify({
-        type: 'join_success',
-        playerId,
-        state: gameState.getVisibleStateForPlayer(playerId),
-      }));
-
-      // Broadcast to all others
-      broadcast({ type: 'player_joined', player });
-      console.log(`Player joined: ${nickname} (${playerId})`);
+    case 'lobby_enter': {
+      lobby.EnterMatch(playerId);
       break;
     }
 
@@ -117,7 +82,6 @@ export function handleClientMessage(
       if (typeof message.x !== 'number' || typeof message.y !== 'number') return;
       const player = gameState.getPlayer(playerId);
       if (!player) return;
-      if (player.isDead) return;
       gameState.updatePlayerPosition(playerId, message.x, message.y, message.epoch);
       break;
     }
@@ -126,7 +90,7 @@ export function handleClientMessage(
       const player = gameState.getPlayer(playerId);
       if (!player) return;
       if (player.isDead) return;
-      castAndAnimate(gameState, playerId, 'basic', message.x, message.y);
+      castAndAnimate(lobby, playerId, 'basic', message.x, message.y);
       break;
     }
 
@@ -134,7 +98,7 @@ export function handleClientMessage(
       const player = gameState.getPlayer(playerId);
       if (!player) return;
       if (player.isDead) return;
-      castAndAnimate(gameState, playerId, 'dodge', message.x, message.y);
+      castAndAnimate(lobby, playerId, 'dodge', message.x, message.y);
       break;
     }
 
@@ -142,7 +106,7 @@ export function handleClientMessage(
       const player = gameState.getPlayer(playerId);
       if (!player) return;
       if (player.isDead) return;
-      castAndAnimate(gameState, playerId, message.slot, message.x, message.y);
+      castAndAnimate(lobby, playerId, message.slot, message.x, message.y);
       break;
     }
 
@@ -153,25 +117,16 @@ export function handleClientMessage(
       if (message.slot !== 'ultimate') return;
 
       if (message.isHolding) {
-        castAndAnimate(gameState, playerId, message.slot, message.x, message.y);
+        castAndAnimate(lobby, playerId, message.slot, message.x, message.y);
       } else {
         gameState.releaseHeldAbility(playerId, message.slot);
-        broadcastVisibleGameState();
+        lobby.SendState();
       }
       break;
     }
 
     case 'ascension_pick': {
-      if (gameState.PickAscension(playerId, message.cardIndex)) broadcastVisibleGameState();
-      break;
-    }
-
-    case 'player_reenter': {
-      const player = gameState.getPlayer(playerId);
-      if (!player) return;
-      if (!player.isDead) return;
-      const ok = gameState.reenterPlayer(playerId);
-      if (ok) broadcastVisibleGameState();
+      if (gameState.PickAscension(playerId, message.cardIndex)) lobby.SendState();
       break;
     }
 
@@ -180,7 +135,7 @@ export function handleClientMessage(
       if (!player) return;
       if (typeof message.enabled !== 'boolean') return;
       player.pvpEnabled = message.enabled;
-      broadcastVisibleGameState();
+      lobby.SendState();
       break;
     }
 
@@ -206,12 +161,7 @@ export function handleClientMessage(
         timestamp: now,
       };
 
-      clients.forEach((client, viewerId) => {
-        if (client.readyState !== WebSocket.OPEN) return;
-        const visible = gameState.getVisibleStateForPlayer(viewerId).players;
-        if (!visible[playerId]) return;
-        client.send(JSON.stringify(payload));
-      });
+      for (const id of lobby.GetMemberIds()) lobbies.Send(id, payload);
       break;
     }
   }

@@ -1,3 +1,4 @@
+import { ENHANCEMENTS, type EnhancementId } from '../../../../shared/src/ascension';
 import { CREEP_DESIGNS, CreepDesign } from '../../../../shared/src/creeps';
 
 export type SpritePalette = {
@@ -15,21 +16,26 @@ export const SPRITE_COLORS: SpritePalette[] = [
 
 export type CreepPresentation = {
   displayName: string;
-  isWip: boolean;
 };
 
 export const CREEP_PRESENTATION: Record<CreepDesign, CreepPresentation> = {
-  ghost: { displayName: 'Ghost', isWip: true },
-  bat: { displayName: 'Bat', isWip: false },
-  cat: { displayName: 'Cat', isWip: false },
-  vampire: { displayName: 'Vampire', isWip: true },
-  zombie: { displayName: 'Zombie', isWip: true },
-  medusa: { displayName: 'Medusa', isWip: false },
-  sphynx: { displayName: 'Sphynx', isWip: false },
+  ghost: { displayName: 'Ghost' },
+  bat: { displayName: 'Bat' },
+  cat: { displayName: 'Cat' },
+  vampire: { displayName: 'Vampire' },
+  zombie: { displayName: 'Zombie' },
+  medusa: { displayName: 'Medusa' },
+  sphynx: { displayName: 'Sphynx' },
 };
 
 export const CREEP_PRESENTATION_ORDER: CreepDesign[] = [...CREEP_DESIGNS];
 
 export function getCreepPresentation(design: CreepDesign): CreepPresentation {
   return CREEP_PRESENTATION[design];
+}
+
+export function DescribeEnhancements(enhancements: Partial<Record<EnhancementId, number>>): string {
+  return (Object.entries(enhancements) as [EnhancementId, number][])
+    .map(([id, stacks]) => stacks > 1 ? `${ENHANCEMENTS[id].name} x${stacks}` : ENHANCEMENTS[id].name)
+    .join(', ');
 }

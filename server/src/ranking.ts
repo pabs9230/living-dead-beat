@@ -28,7 +28,7 @@ export function recordCyclesForPlayers(runs: Array<{ nickname: string; cycles: n
   ensureFile();
   const now = Date.now();
   const current = readRankingTop();
-  const merged: Record<string, RankingEntry> = {};
+  const merged: Record<string, RankingEntry> = Object.create(null);
 
   for (const entry of current) {
     merged[entry.nickname] = entry;

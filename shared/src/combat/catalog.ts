@@ -6,6 +6,7 @@ export interface AbilitySpec {
   cooldownMs: number;
   castMs: number;
   range: number;
+  crossesObstacles?: boolean;
   description: string;
 }
 
@@ -70,7 +71,7 @@ export const CREEP_KITS: Record<CreepDesign, CreepCombatKit> = {
         slot: 'dodge',
         cooldownMs: 2000,
         castMs: 70,
-        range: 178,
+        range: 176,
         description: 'Long leap that lightly damages crossed targets.',
       },
       special: {
@@ -145,6 +146,7 @@ export const CREEP_KITS: Record<CreepDesign, CreepCombatKit> = {
         cooldownMs: 6500,
         castMs: 900,
         range: 450,
+        crossesObstacles: true,
         description: 'Burrow and reappear, crossing obstacles and damaging on emerge.',
       },
       special: {
@@ -219,6 +221,7 @@ export const CREEP_KITS: Record<CreepDesign, CreepCombatKit> = {
         cooldownMs: 5800,
         castMs: 55,
         range: 170,
+        crossesObstacles: true,
         description: 'Fast flight dash through obstacles.',
       },
       special: {

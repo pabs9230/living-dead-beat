@@ -118,7 +118,7 @@
     #login-side-column {
       min-height: 0;
       display: grid;
-      grid-template-columns: minmax(0, 1.2fr) minmax(280px, 0.9fr);
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       grid-template-rows: none;
       gap: clamp(8px, 1.2vh, 14px);
       align-items: stretch;
@@ -175,27 +175,6 @@
       min-height: 100%;
     }
 
-    #login-controls-status {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 8px;
-      font-size: clamp(0.66rem, 1.2vh, 0.8rem);
-      color: #ffd9e7;
-    }
-
-    #login-controls-status div {
-      padding: 8px 9px;
-      border-radius: 9px;
-      border: 1px solid rgba(255, 144, 180, 0.12);
-      background: linear-gradient(180deg, rgba(51, 6, 18, 0.48), rgba(19, 2, 8, 0.72));
-      box-shadow: inset 0 1px 0 rgba(255,255,255,0.03);
-    }
-
-    #login-controls-status strong {
-      color: #fff0f6;
-      font-weight: 700;
-    }
-
     .login-control-group {
       display: grid;
       gap: 4px;
@@ -247,6 +226,7 @@
     .ranking-list {
       list-style: none;
       display: grid;
+      align-content: start;
       gap: 4px;
       min-height: 0;
       overflow: auto;
@@ -472,9 +452,43 @@
     }
     #nickname-input:focus { border-color: #ff4b6a; box-shadow: 0 0 12px rgba(255,80,110,0.12); }
 
-    #join-btn { background: linear-gradient(180deg,#cc0038,#8f001a); color:#fff; border:none; padding: clamp(8px, 1.1vh, 12px) clamp(18px, 4vw, 36px); font-size: clamp(0.76rem, 1.55vh, 1rem); border-radius:6px; cursor:pointer; letter-spacing:2px; box-shadow: 0 10px 30px rgba(160,0,30,0.18); }
-    #join-btn:hover { transform: translateY(-1px); box-shadow: 0 14px 36px rgba(200,0,50,0.22); }
-    #join-btn:disabled { background: #42000a; cursor:not-allowed; box-shadow:none; }
+    #create-btn { background: linear-gradient(180deg,#cc0038,#8f001a); color:#fff; border:none; padding: clamp(8px, 1.1vh, 12px) clamp(18px, 4vw, 36px); font-size: clamp(0.76rem, 1.55vh, 1rem); border-radius:6px; cursor:pointer; letter-spacing:2px; box-shadow: 0 10px 30px rgba(160,0,30,0.18); }
+    #create-btn:hover { transform: translateY(-1px); box-shadow: 0 14px 36px rgba(200,0,50,0.22); }
+    #create-btn:disabled { background: #42000a; cursor:not-allowed; box-shadow:none; }
+
+    #join-row { display: flex; gap: 8px; width: min(92vw, 320px); }
+    #code-input {
+      flex: 1 1 0;
+      min-width: 0;
+      padding: 10px 12px;
+      background: rgba(10,0,0,0.6);
+      border: 2px solid rgba(140,0,16,0.9);
+      border-radius: 6px;
+      color: #ffeaea;
+      font: inherit;
+      letter-spacing: 2px;
+      text-align: center;
+      text-transform: uppercase;
+    }
+    #code-input::placeholder { letter-spacing: 0; text-transform: none; }
+    #login-lobby-list li:not(.empty) { grid-template-columns: 1fr auto; }
+    #login-lobby-list .score { grid-column: 1 / -1; }
+
+    .lobby-button {
+      min-height: 40px;
+      padding: 8px 14px;
+      border: 1px solid rgba(255, 150, 170, 0.5);
+      border-radius: 6px;
+      background: linear-gradient(180deg, #7d0a26, #3a0412);
+      color: #fff0f3;
+      font: inherit;
+      font-size: 0.8rem;
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+    .lobby-button:hover:not(:disabled), .lobby-button[aria-pressed="true"] { background: #b30f38; border-color: #ffd0da; }
+    .lobby-button:focus-visible, #code-input:focus-visible { outline: 2px solid #ffd0da; outline-offset: 2px; }
+    .lobby-button:disabled { opacity: 0.55; cursor: not-allowed; }
 
     #error-msg { min-height:1.2em; color:#ff89a8; text-shadow:0 0 8px rgba(255,0,60,0.08); }
 
@@ -522,6 +536,154 @@
     #game-screen.death-active #death-overlay {
       display: flex;
     }
+    #game-over-overlay {
+      position: absolute;
+      inset: 0;
+      z-index: 45;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(6, 0, 2, 0.86);
+    }
+    #game-over-overlay[hidden] { display: none; }
+    #ghost-banner {
+      display: none;
+      position: absolute;
+      left: 50%;
+      bottom: max(16px, env(safe-area-inset-bottom));
+      transform: translateX(-50%);
+      z-index: 24;
+      padding: 8px 16px;
+      border-radius: 6px;
+      background: rgba(12, 16, 24, 0.9);
+      color: #dbe8ff;
+      font-size: 0.85rem;
+      text-align: center;
+      pointer-events: none;
+    }
+    #game-screen.ghost-mode #ghost-banner { display: block; }
+    #game-screen.ghost-mode #ability-hud,
+    #game-screen.ghost-mode .touch-attack,
+    #game-screen.ghost-mode .touch-buttons { display: none; }
+
+    /* Lobby */
+    #lobby-screen {
+      display: none;
+      position: absolute;
+      top: max(10px, env(safe-area-inset-top));
+      right: max(10px, env(safe-area-inset-right));
+      bottom: max(10px, env(safe-area-inset-bottom));
+      width: min(360px, 48vw);
+      z-index: 28;
+      flex-direction: column;
+      border: 1px solid rgba(255, 120, 150, 0.4);
+      border-radius: 10px;
+      background: rgba(20, 3, 8, 0.94);
+      color: #ffe4ea;
+      font-size: 0.85rem;
+    }
+    #game-screen.in-lobby #lobby-screen { display: flex; }
+    .lobby-content { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 14px; display: grid; gap: 10px; align-content: start; }
+    .lobby-content h2 { font-size: 0.9rem; color: #ff9bb0; }
+    .lobby-header { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+    .lobby-code { flex: 1 1 auto; font-size: 1.5rem; letter-spacing: 3px; color: #fff; user-select: text; }
+    .lobby-public { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+    .lobby-public input { width: 20px; height: 20px; accent-color: #d8123a; }
+    .lobby-status { color: #ffc3cf; }
+    .lobby-members { list-style: none; display: grid; gap: 6px; }
+    .lobby-members li { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; padding: 8px 10px; border-radius: 6px; background: rgba(255, 255, 255, 0.05); }
+    .lobby-members li.local { background: rgba(255, 80, 120, 0.18); }
+    .lobby-members strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .lobby-member-status { color: #a3f7d1; font-size: 0.75rem; }
+    .lobby-member-status.alive { color: #ffd27a; }
+    .lobby-member-status.ghost { color: #c3d3ee; }
+    .lobby-build { grid-column: 1 / -1; font-size: 0.75rem; line-height: 1.35; color: #f0c6d0; }
+    .lobby-creeps { display: flex; flex-wrap: wrap; gap: 6px; }
+    .lobby-creep { position: relative; padding: 2px; line-height: 0; background: rgba(10, 0, 4, 0.7); }
+    .lobby-creep:disabled canvas { filter: grayscale(1); }
+    .lobby-creep-wip { position: absolute; right: 3px; bottom: 3px; padding: 0 4px; border-radius: 4px; background: #3a0412; font-size: 0.6rem; line-height: 1.5; }
+    .lobby-footer { flex: none; display: flex; gap: 8px; padding: 10px 14px; border-top: 1px solid rgba(255, 120, 150, 0.25); }
+    .lobby-main { flex: 1 1 auto; min-height: 46px; font-size: 0.95rem; font-weight: bold; }
+    .lobby-countdown {
+      display: none;
+      position: absolute;
+      left: calc((100% - min(360px, 48vw)) / 2);
+      top: 24%;
+      transform: translate(-50%, -50%);
+      z-index: 27;
+      font-size: clamp(4rem, 16vw, 9rem);
+      font-weight: bold;
+      color: #ff5468;
+      text-shadow: 0 4px 0 #2a0008;
+      pointer-events: none;
+    }
+    #game-screen.in-lobby .lobby-countdown { display: block; }
+    #game-screen.lobby-minimized #lobby-screen { display: none; }
+    #game-screen.lobby-minimized .lobby-countdown { left: 50%; }
+    .lobby-restore {
+      display: none;
+      position: absolute;
+      top: max(10px, env(safe-area-inset-top));
+      right: max(10px, env(safe-area-inset-right));
+      z-index: 28;
+    }
+    #game-screen.lobby-minimized .lobby-restore { display: block; }
+    #game-screen.mobile-portrait .lobby-restore { display: none; }
+    #game-screen.in-lobby #session-panel,
+    #game-screen.in-lobby #ranking-panel,
+    #game-screen.in-lobby #hud,
+    #game-screen.in-lobby #stats-hud,
+    #game-screen.in-lobby #minimap-panel,
+    #game-screen.in-lobby #controls-hint,
+    #game-screen.in-lobby #pvp-toggle,
+    #game-screen.in-lobby:not(.lobby-minimized) #ability-hud,
+    #game-screen.in-lobby:not(.lobby-minimized) .touch-attack,
+    #game-screen.in-lobby:not(.lobby-minimized) .touch-buttons { display: none; }
+
+    /* Tutorial */
+    .tutorial {
+      display: none;
+      position: absolute;
+      left: 50%;
+      bottom: 100px;
+      transform: translateX(-50%);
+      z-index: 27;
+      width: max-content;
+      max-width: min(460px, 46vw);
+      align-items: center;
+      gap: 12px;
+      padding: 10px 14px;
+      border: 1px solid rgba(255, 210, 122, 0.7);
+      border-radius: 10px;
+      background: rgba(20, 3, 8, 0.92);
+      color: #fff0f3;
+      font-size: 0.95rem;
+      line-height: 1.35;
+      pointer-events: none;
+    }
+    .tutorial .lobby-button { pointer-events: auto; }
+    .tutorial-progress { color: #ffd27a; font-weight: bold; }
+    #game-screen.touch-ui-active .tutorial { bottom: max(14px, env(safe-area-inset-bottom)); }
+    #game-screen[data-tutorial] .tutorial { display: flex; }
+    #game-screen.in-lobby[data-tutorial] :is(.lobby-restore, #hud-toggle) { display: none; }
+    #game-screen[data-tutorial="done"] .tutorial .lobby-button { display: none; }
+    #game-screen.mobile-portrait .tutorial { display: none; }
+    [data-tutorial="move"] .touch-joystick,
+    [data-tutorial="basic"] :is(.touch-attack, [data-slot="basic"]),
+    [data-tutorial="dodge"] :is(.touch-attack, [data-slot="dodge"]),
+    [data-tutorial="hidden"] :is(.touch-btn-hidden, [data-slot="hidden"]),
+    [data-tutorial="special"] :is(.touch-btn-special, [data-slot="special"]),
+    [data-tutorial="ultimate"] :is(.touch-btn-ultimate, [data-slot="ultimate"]) {
+      opacity: 1;
+      outline: 3px solid #ffd27a;
+      outline-offset: 3px;
+      animation: tutorial-pulse 0.9s ease-in-out infinite alternate;
+    }
+    @keyframes tutorial-pulse { to { outline-color: rgba(255, 210, 122, 0.25); } }
+    @media (prefers-reduced-motion: reduce) {
+      [data-tutorial] * { animation: none !important; }
+    }
+
     /* Crimson Ascension */
     #ascension-screen {
       position: absolute;
@@ -537,6 +699,14 @@
       text-align: center;
     }
     #ascension-screen[hidden] { display: none; }
+    #game-screen.in-lobby #ascension-screen {
+      left: 12px;
+      transform: none;
+      width: calc(100vw - min(360px, 48vw) - 36px);
+      max-height: calc(100dvh - 24px);
+      overflow-y: auto;
+      pointer-events: auto;
+    }
     .ascension-title {
       font-size: clamp(1.2rem, 3.4vw, 2rem);
       font-weight: bold;
@@ -1077,233 +1247,112 @@
       -webkit-user-select: none;
       -webkit-touch-callout: none;
     }
-    .touch-zone {
+    .touch-buttons {
       position: absolute;
+      right: max(14px, env(safe-area-inset-right));
       bottom: max(14px, env(safe-area-inset-bottom));
-      width: min(42vw, 220px);
-      height: min(42vw, 220px);
-      pointer-events: none;
+      width: 190px;
+      height: 150px;
     }
-    .touch-zone-left {
-      left: max(10px, env(safe-area-inset-left));
-      display: flex;
-      align-items: flex-end;
-      justify-content: flex-start;
-    }
-    .touch-zone-right {
-      right: max(10px, env(safe-area-inset-right));
+    .touch-btn-ultimate { right: 0; bottom: 78px; }
+    .touch-btn-special { right: 62px; bottom: 34px; }
+    .touch-btn-hidden { right: 126px; bottom: 0; }
+    .touch-attack {
+      position: absolute;
+      left: calc(100% - max(14px, env(safe-area-inset-right)) - 150px);
+      top: calc(100% - max(14px, env(safe-area-inset-bottom)) - 150px);
+      width: 84px;
+      height: 84px;
+      margin: -42px 0 0 -42px;
       display: grid;
-      grid-template-columns: repeat(3, minmax(82px, 104px));
-      grid-template-rows: repeat(2, minmax(82px, 104px));
-      gap: 12px;
-      align-content: end;
-      justify-content: end;
-      pointer-events: auto;
+      place-content: center;
+      border-radius: 50%;
+      border: 2px dashed rgba(255, 200, 210, 0.8);
+      background: rgba(24, 2, 8, 0.35);
+      color: #ffeef8;
+      font: bold 0.72rem 'Trebuchet MS', sans-serif;
+      opacity: 0.45;
     }
+    .touch-attack.active { opacity: 0.9; background: rgba(216, 18, 58, 0.35); }
+    .touch-dash {
+      position: absolute;
+      right: 0;
+      bottom: 4px;
+      font-size: 0.7rem;
+      color: #98ffb8;
+      text-shadow: 0 1px 2px #000;
+    }
+    .touch-dash.cooling { color: #ffb7cd; }
     .touch-joystick {
-      width: min(34vw, 152px);
-      height: min(34vw, 152px);
+      position: absolute;
+      left: calc(max(20px, env(safe-area-inset-left)) + 55px);
+      top: calc(100% - max(20px, env(safe-area-inset-bottom)) - 55px);
+      width: 110px;
+      height: 110px;
+      margin: -55px 0 0 -55px;
       border-radius: 50%;
-      border: 2px solid rgba(255, 116, 138, 0.46);
-      background:
-        radial-gradient(circle at 35% 30%, rgba(255, 112, 140, 0.28), rgba(255, 112, 140, 0) 42%),
-        linear-gradient(165deg, rgba(44, 4, 14, 0.84), rgba(10, 1, 4, 0.92));
-      box-shadow: inset 0 0 26px rgba(0, 0, 0, 0.58), 0 8px 20px rgba(0, 0, 0, 0.45);
-      position: relative;
-      pointer-events: auto;
-      touch-action: none;
+      border: 2px solid rgba(255, 116, 138, 0.5);
+      background: rgba(24, 2, 8, 0.35);
+      opacity: 0.4;
     }
+    .touch-joystick.active { opacity: 0.85; }
     .touch-stick {
-      width: min(16vw, 68px);
-      height: min(16vw, 68px);
-      border-radius: 50%;
-      background: radial-gradient(circle at 35% 28%, rgba(255,255,255,0.34), rgba(255, 103, 134, 0.82) 55%, rgba(112, 8, 32, 0.94));
-      border: 1px solid rgba(255, 188, 203, 0.68);
       position: absolute;
       left: 50%;
       top: 50%;
-      transform: translate(0px, 0px);
-      margin-left: calc(min(16vw, 68px) / -2);
-      margin-top: calc(min(16vw, 68px) / -2);
-      box-shadow: 0 5px 14px rgba(0, 0, 0, 0.5);
-      transition: transform 0.03s linear;
-      pointer-events: none;
+      width: 48px;
+      height: 48px;
+      margin: -24px 0 0 -24px;
+      border-radius: 50%;
+      background: rgba(255, 103, 134, 0.8);
+      border: 1px solid rgba(255, 188, 203, 0.7);
     }
     .touch-btn {
       --aim-x: 0px;
       --aim-y: 0px;
-      pointer-events: auto;
-      touch-action: manipulation;
-      position: relative;
-      overflow: hidden;
-      border-radius: 50%;
-      border: 2px solid rgba(255, 168, 182, 0.72);
-      background:
-        radial-gradient(circle at 20% 14%, rgba(255, 178, 124, 0.24), rgba(255, 178, 124, 0) 44%),
-        radial-gradient(circle at 74% 78%, rgba(120, 8, 24, 0.52), rgba(120, 8, 24, 0) 46%),
-        linear-gradient(160deg, rgba(58, 8, 16, 0.95), rgba(14, 2, 6, 0.96));
-      color: #ffe6f1;
-      font-family: 'Trebuchet MS', 'Comic Sans MS', 'Courier New', monospace;
-      min-height: 84px;
-      min-width: 84px;
-      padding: 10px 8px 8px 8px;
-      box-shadow: inset 0 0 0 2px rgba(0, 0, 0, 0.3), 0 8px 19px rgba(0, 0, 0, 0.58);
-      text-shadow: 0 1px 0 rgba(0, 0, 0, 0.62);
-      transform: translateZ(0);
-      transition: transform 0.08s ease, filter 0.08s ease, border-color 0.14s ease;
+      position: absolute;
+      width: 62px;
+      height: 62px;
+      padding: 0;
       display: grid;
-      place-items: center;
+      place-content: center;
+      overflow: hidden;
+      pointer-events: auto;
+      touch-action: none;
+      border-radius: 50%;
+      border: 2px solid rgba(255, 168, 182, 0.7);
+      background: rgba(96, 10, 26, 0.72);
+      color: #ffeef8;
+      font: bold 0.68rem 'Trebuchet MS', sans-serif;
       text-align: center;
     }
-    .touch-btn::before {
-      content: '';
-      position: absolute;
-      inset: 0;
-      pointer-events: none;
-      background:
-        repeating-linear-gradient(
-          -24deg,
-          rgba(255, 230, 230, 0.11) 0 4px,
-          rgba(255, 255, 255, 0) 4px 13px
-        );
-      mix-blend-mode: screen;
-      opacity: 0.2;
-    }
-    .touch-btn::after {
-      content: '';
-      position: absolute;
-      inset: 8px;
-      border-radius: 50%;
-      border: 1px solid rgba(255, 116, 142, 0.22);
-      pointer-events: none;
-      opacity: 0;
-    }
-    .touch-btn-fill {
-      position: absolute;
-      left: 0;
-      right: 0;
-      bottom: 0;
-      height: 0%;
-      pointer-events: none;
-      background: linear-gradient(180deg, rgba(255, 99, 143, 0.08), rgba(54, 10, 27, 0.8));
-      transition: height 0.12s linear;
-    }
-    .touch-btn-slash {
-      position: absolute;
-      top: -12px;
-      right: -30px;
-      width: 86px;
-      height: 24px;
-      transform: rotate(-34deg);
-      background: linear-gradient(180deg, rgba(255, 197, 145, 0.3), rgba(255, 72, 112, 0.14));
-      border: 1px solid rgba(255, 184, 164, 0.34);
-      border-radius: 12px;
-      pointer-events: none;
-      opacity: 0.8;
-    }
-    .touch-btn-key,
-    .touch-btn-label,
-    .touch-btn-cooldown,
-    .touch-btn-aim {
-      position: relative;
-      z-index: 1;
-      pointer-events: none;
-    }
-    .touch-btn-key {
-      display: inline-block;
-      font-size: 0.62rem;
-      font-weight: 900;
-      letter-spacing: 1.2px;
-      color: #ffd5c8;
-      margin-bottom: 2px;
-    }
-    .touch-btn-label {
-      font-size: 0.78rem;
-      font-weight: 900;
-      letter-spacing: 0.7px;
-      color: #ffeef8;
-      line-height: 1;
-      text-transform: uppercase;
-      margin-bottom: 4px;
-    }
-    .touch-btn-cooldown {
-      font-size: 0.66rem;
-      font-weight: 800;
-      letter-spacing: 0.3px;
-      min-height: 13px;
-      color: #98ffb8;
-    }
+    .touch-btn-hidden { background: rgba(80, 16, 88, 0.72); border-color: rgba(222, 168, 255, 0.8); }
+    .touch-btn.pressed { filter: brightness(1.3); }
+    .touch-btn.aiming { overflow: visible; }
+    .touch-btn.cooling { opacity: 0.7; }
+    .touch-btn.casting { border-color: #ffe391; }
+    .touch-btn > * { pointer-events: none; }
+    .touch-btn-fill { position: absolute; inset: auto 0 0; height: 0; background: rgba(0, 0, 0, 0.6); }
+    .touch-btn.aiming .touch-btn-fill { display: none; }
+    .touch-btn-label, .touch-btn-cooldown { position: relative; }
     .touch-btn-aim {
       position: absolute;
       left: 50%;
       top: 50%;
-      width: 12px;
-      height: 12px;
+      width: 18px;
+      height: 18px;
       border-radius: 50%;
-      border: 1px solid rgba(255, 238, 170, 0.72);
-      background: radial-gradient(circle at 34% 30%, rgba(255,255,255,0.9), rgba(255, 130, 140, 0.8));
-      box-shadow: 0 0 8px rgba(255, 122, 144, 0.8);
+      background: #ffd27a;
       transform: translate(calc(-50% + var(--aim-x)), calc(-50% + var(--aim-y)));
       opacity: 0;
-      transition: opacity 0.08s ease;
     }
-    .touch-btn.pressed {
-      transform: scale(0.96) rotate(-1.1deg);
-      filter: brightness(1.12) saturate(1.1);
-    }
-    .touch-btn.mode-directional-tilt::after,
-    .touch-btn.mode-directional-release::after {
-      opacity: 1;
-      border-color: rgba(255, 126, 146, 0.42);
-    }
-    .touch-btn.mode-tap .touch-btn-aim,
-    .touch-btn.mode-hold .touch-btn-aim {
-      display: none;
-    }
-    .touch-btn.aiming .touch-btn-aim {
-      opacity: 1;
-    }
-    .touch-btn.cooling .touch-btn-cooldown {
-      color: #ffb7cd;
-    }
-    .touch-btn.casting .touch-btn-cooldown {
-      color: #ffe391;
-    }
-    .touch-btn.ready .touch-btn-cooldown {
-      color: #98ffb8;
-    }
-    .touch-btn-dodge {
-      background:
-        radial-gradient(circle at 25% 14%, rgba(255, 178, 178, 0.24), rgba(255, 178, 178, 0) 45%),
-        linear-gradient(164deg, rgba(120, 14, 30, 0.94), rgba(34, 4, 12, 0.96));
-      border-color: rgba(255, 168, 182, 0.74);
-    }
-    .touch-btn-attack {
-      background:
-        radial-gradient(circle at 20% 12%, rgba(255, 206, 120, 0.3), rgba(255, 206, 120, 0) 42%),
-        linear-gradient(164deg, rgba(171, 17, 36, 0.96), rgba(68, 6, 18, 0.98));
-      border-color: rgba(255, 177, 161, 0.82);
-    }
-    .touch-btn-hidden {
-      background:
-        radial-gradient(circle at 20% 12%, rgba(214, 150, 255, 0.3), rgba(214, 150, 255, 0) 42%),
-        linear-gradient(164deg, rgba(92, 18, 96, 0.96), rgba(32, 6, 40, 0.98));
-      border-color: rgba(222, 168, 255, 0.8);
-    }
-    .touch-btn-skill {
-      background:
-        radial-gradient(circle at 20% 12%, rgba(255, 152, 132, 0.3), rgba(255, 152, 132, 0) 42%),
-        linear-gradient(164deg, rgba(138, 16, 34, 0.95), rgba(48, 5, 14, 0.97));
-      border-color: rgba(255, 162, 154, 0.8);
-    }
-    .touch-btn-disabled {
-      opacity: 0.72;
-      filter: saturate(0.66) brightness(0.92);
-    }
+    .touch-btn.aiming .touch-btn-aim { opacity: 1; }
     .touch-toast {
       position: absolute;
       left: 50%;
-      bottom: max(132px, calc(env(safe-area-inset-bottom) + 120px));
+      top: 22%;
+      width: max-content;
+      max-width: 90vw;
       transform: translateX(-50%) translateY(8px);
       background: rgba(15, 5, 9, 0.88);
       color: #ffd7e7;
@@ -1315,7 +1364,6 @@
       opacity: 0;
       transition: opacity 0.18s ease, transform 0.18s ease;
       pointer-events: none;
-      white-space: nowrap;
     }
     .touch-toast.visible {
       opacity: 1;
@@ -1455,6 +1503,9 @@
     #game-screen.mobile-portrait #minimap-panel,
     #game-screen.mobile-portrait #ability-hud,
     #game-screen.mobile-portrait #ascension-screen,
+    #game-screen.mobile-portrait #lobby-screen,
+    #game-screen.mobile-portrait .lobby-countdown,
+    #game-screen.mobile-portrait #ghost-banner,
     #game-screen.mobile-portrait #controls-hint,
     #game-screen.mobile-portrait #pvp-toggle,
     #game-screen.mobile-portrait #chat-container,
@@ -1475,7 +1526,7 @@
       color: #ffd5e7;
       font-size: 1rem;
       letter-spacing: 0.8px;
-      z-index: 40;
+      z-index: 50;
     }
 
     @media (max-width: 700px) {
@@ -1502,18 +1553,6 @@
         top: 10px;
         left: 10px;
         right: auto;
-      }
-    }
-
-    @media (min-width: 960px) and (min-height: 640px) {
-      #game-screen.touch-ui-active #session-panel {
-        left: calc(max(10px, env(safe-area-inset-left)) + min(42vw, 220px) + 18px);
-        top: 10px;
-      }
-
-      #game-screen.touch-ui-active #ranking-panel {
-        left: calc(max(10px, env(safe-area-inset-left)) + min(42vw, 220px) + 18px);
-        top: 116px;
       }
     }
 
@@ -1577,7 +1616,7 @@
         font-size: 0.95rem;
         width: min(72vw, 320px);
       }
-      #join-btn {
+      #create-btn {
         padding: 10px 22px;
         font-size: 0.9rem;
       }
@@ -1631,9 +1670,6 @@
       #login-side-column {
         grid-template-columns: 1fr;
       }
-      #login-controls-status {
-        grid-template-columns: 1fr;
-      }
       .login-control-list li {
         grid-template-columns: minmax(64px, 82px) 1fr;
       }
@@ -1645,7 +1681,8 @@
         text-align: center;
       }
       #nickname-input,
-      #join-btn {
+      #join-row,
+      #create-btn {
         width: 100%;
       }
     }
@@ -1680,10 +1717,6 @@
       <div id="login-side-column">
         <section id="login-controls-card" class="login-card">
           <div class="login-card-title">Controls</div>
-          <div id="login-controls-status">
-            <div>Survivors online: <strong id="login-lobby-count">0/10</strong></div>
-            <div>Current run: <strong id="login-lobby-cycle">Awaiting survivors</strong></div>
-          </div>
           <div class="login-control-group">
             <h3>Keyboard + Mouse</h3>
             <ul class="login-control-list">
@@ -1699,10 +1732,16 @@
           <div class="login-control-group">
             <h3>Touch</h3>
             <ul class="login-control-list">
-              <li><strong>Left pad</strong><span>Move</span></li>
-              <li><strong>Right buttons</strong><span>Dodge, basic, hidden, special and ultimate</span></li>
+              <li><strong>Left side</strong><span>Drag to move</span></li>
+              <li><strong>Right side</strong><span>Tap to attack, hold to keep attacking, swipe to dash</span></li>
+              <li><strong>Buttons</strong><span>Tap to cast at the nearest enemy, drag to aim</span></li>
             </ul>
           </div>
+        </section>
+
+        <section id="login-lobbies-card" class="login-card">
+          <div class="login-card-title">Cycle Status</div>
+          <ul id="login-lobby-list" class="ranking-list"></ul>
         </section>
 
         <section id="login-ranking-card" class="login-card">
@@ -1720,7 +1759,12 @@
     </div>
 
     <input id="nickname-input" type="text" placeholder="Your nickname..." maxlength="20" autocomplete="off" />
-    <button id="join-btn">Enter the Graveyard</button>
+    <button id="create-btn" type="button">Create a lobby</button>
+    <div id="join-row">
+      <input id="code-input" type="text" placeholder="Lobby code" aria-label="Lobby code" maxlength="5" autocomplete="off" autocapitalize="characters" spellcheck="false" />
+      <button id="join-btn" class="lobby-button" type="button">Join</button>
+    </div>
+    <button id="tutorial-btn" class="lobby-button" type="button">Tutorial</button>
     <div id="error-msg"></div>
   </div>
 
@@ -1818,12 +1862,21 @@
       <div class="death-card">
         <div class="death-title">You died...!</div>
         <div class="death-sub">
-          Your run is paused here. Choose whether you want to re-enter the map
-          or return to creep selection.
+          Stay as a ghost and you will come back with 20% HP if your team clears the horde.
         </div>
         <div class="death-actions">
-          <button id="death-reenter-btn" class="death-btn" type="button">Re-join!</button>
-          <button id="death-exit-btn" class="death-btn secondary" type="button">Exit...</button>
+          <button id="death-stay-btn" class="death-btn" type="button">Stay as a ghost</button>
+          <button id="death-exit-btn" class="death-btn secondary" type="button">Exit</button>
+        </div>
+      </div>
+    </div>
+    <div id="ghost-banner" role="status">Ghost mode · You return if your team clears the horde</div>
+    <div id="game-over-overlay" role="dialog" aria-labelledby="game-over-title" hidden>
+      <div class="death-card">
+        <div id="game-over-title" class="death-title">Game Over</div>
+        <div id="game-over-result" class="death-sub"></div>
+        <div class="death-actions">
+          <button id="game-over-btn" class="death-btn" type="button">Back to the lobby</button>
         </div>
       </div>
     </div>

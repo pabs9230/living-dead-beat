@@ -34,7 +34,7 @@ cd server && npm run start   # run compiled output (production)
 cd server && npm run lint
 ```
 
-`cd server && npm test` checks movement rules, every hidden ability and enhancement, the break between waves, and every map and enemy attack. Everything else is verified by running the game manually.
+`cd server && npm test` checks movement rules, every hidden ability and enhancement, the break between waves, every map and enemy attack, and the whole life of a lobby. Everything else is verified by running the game manually.
 
 ## Architecture
 
@@ -42,20 +42,30 @@ cd server && npm run lint
 
 WebSocket (raw JSON, no library abstraction). All message types are defined in `shared/src/types.ts`.
 
-- **Client → Server:** `player_join`, `player_move`, `player_attack`, `player_dodge`, `ability_cast`, `ability_hold`, `chat_message`, `player_reenter`, `player_toggle_pvp`, `ascension_pick`
-- **Server → Client:** `game_state_update`, `join_success`, `player_joined`, `player_left`, `chat_broadcast`, `server_full`
+- **Client → Server:** `lobby_create`, `lobby_join`, `lobby_select_creep`, `lobby_set_public`, `lobby_start`, `lobby_enter`, `player_move`, `player_attack`, `player_dodge`, `ability_cast`, `ability_hold`, `chat_message`, `player_toggle_pvp`, `ascension_pick`
+- **Server → Client:** `lobby_list` (every second, only to clients outside a lobby), `lobby_update`, `lobby_error`, `game_over`, `join_success`, `game_state_update`, `chat_broadcast`
 
 The server broadcasts a filtered `GameState` snapshot every 50ms (20 FPS tick). Client connects to `VITE_WS_URL` env var; falls back to `wss://hostname` (HTTPS) or `ws://hostname:4041` (HTTP).
 
 ### Game Loop
 
-**Server** (`server/src/index.ts`): `setInterval(50ms)` → `gameState.incrementTick()` → broadcast visible state per player.
+**Server** (`server/src/index.ts`): `setInterval(50ms)` → `LobbyManager.Tick()` → every lobby advances its games and sends each member their visible state.
 
 **Client** (`client/src/main.ts`): `requestAnimationFrame` render loop interpolates between server snapshots. Inputs are sent immediately (not locked to tick). Movement has a 50ms send throttle.
 
+### Lobbies (`server/src/lobby/`)
+
+**Room with a Registry** pattern. `LobbyManager` is the registry: it finds lobbies by code or by player, lists the public ones and saves the runs. Each `Lobby` is isolated and owns up to two `GameStateManager`:
+- `room` — peaceful, always there. Members walk around, change creep and, when they arrive late, choose one card per beaten wave (`GrantPicks`).
+- `match` — exists only while it is played. It starts after the master's 10 second countdown and ends when nobody is alive; everyone then goes back to the room.
+
+Everyone enters a match with 3 seconds of immunity (`GrantEntryImmunity`), which ends at once if they attack. Dashing does not end it unless it hits someone.
+
+The master is always the oldest member. Dead players are ghosts: they move through everything but cannot act, and come back with 20% HP when the wave falls.
+
 ### Authority & Prediction
 
-The server (`server/src/gameState.ts`, ~2200 lines) is the single source of truth. It validates all movement, resolves all damage, and runs all ability logic. Movement tolerance is ±18 units to account for latency. Dashes and respawns bump `Player.moveEpoch`; the client echoes it in `player_move` and the server drops moves from an older epoch. Both sides share `ResolveMove` for collision. Client does position interpolation and plays ability animations optimistically — the server confirms or corrects.
+The server (`server/src/gameState.ts`, ~2200 lines) is the single source of truth. It validates all movement, resolves all damage, and runs all ability logic. Movement tolerance is ±18 units to account for latency. Dashes and respawns bump `Player.moveEpoch`; the client echoes it in `player_move` and the server drops moves from an older epoch. Both sides share `ResolveMove` for collision and `ResolveDash` for dashes, which the client shows at once and undoes if the server does not confirm them. Client does position interpolation and plays ability animations optimistically — the server confirms or corrects.
 
 ### Shared Logic Flow
 
@@ -97,6 +107,8 @@ Canvas 2D only — no image files, all sprites are **procedural drawing** via `s
 | Medusa | Arcane Bruiser | Implemented |
 | Sphynx | Vanguard | Implemented |
 
+WIP creeps cannot be picked: the client and the server both check `IsPlayableCreep`. When one is ready, remove it from `WIP_CREEPS` in `shared/src/creeps/catalog.ts`.
+
 Each creep has 5 ability slots: `basic`, `hidden`, `dodge`, `special`, `ultimate`. The `hidden` one changes during the run (see Crimson Ascension). Definitions live in `shared/src/combat/catalog.ts` (server logic) and stats in `shared/src/creeps/catalog.ts`.
 
 ### Crimson Ascension
@@ -108,6 +120,8 @@ After each horde and boss there is a 15 second break where every player picks 1 
 - `enhancement_strategies.ts` — `tune` changes a number (`TuneKey`), the `On...` hooks react to casts, hits, kills and damage taken.
 - `combat_api.ts` — what strategies may ask of `GameStateManager`. All player damage goes through `DealDamage`.
 - `offers.ts` — how the three cards are drawn.
+
+Line shots pierce everyone by default. To make one stop, set `maxHits` in its entry of `shared/src/ascension/hidden_abilities.ts` (`maxHits: 1` stops on the first impact).
 
 To add one, write its catalog entry and its strategy; TypeScript fails if either is missing.
 
@@ -137,7 +151,7 @@ Enemy sprites are in `client/src/rendering/enemies/`; the ones not listed there 
 WORLD_WIDTH = 3200
 WORLD_HEIGHT = 2400
 VISIBILITY_RADIUS = 980   // fog-of-war cutoff
-MAX_PLAYERS = 10
+MAX_LOBBY_PLAYERS = 10
 TICK_INTERVAL_MS = 50     // 20 FPS server tick
 ```
 
@@ -148,8 +162,12 @@ Defined by `StatusKind`: `bleed`, `golden_armor`, `cat_rage`, `petrify`, `slow`,
 ### Input
 
 - **Desktop:** WASD/arrows = move, LMB = basic attack, RMB = hidden ability, Space = dash, Q = special, E = ultimate, 1-3 = pick a card
-- **Mobile:** left joystick = move, 5 buttons (dodge, attack, hidden, skill1, skill2). Per-creep button behavior in `client/src/domains/controls/touchAbilityBehavior.ts`
+- **Mobile:** the left half is a joystick that appears under the thumb. On the right half, tap = attack the nearest enemy, hold = keep attacking, swipe = dash. Three buttons (hidden, special, ultimate): tap aims by itself, drag chooses the direction. All in `client/src/ui/touchControls.ts`
+
+### Tutorial
+
+`client/src/ui/Tutorial.ts` only runs from the `Tutorial` button of the main screen. It opens a private lobby for that player and returns to the main screen at the end. Each step ends when the server confirms the action. The texts follow the last input used, touch or keyboard and mouse.
 
 ### Rankings
 
-Persisted to `server/data/rankings.json` via `server/src/ranking.ts`. Top 5 entries by cycles cleared. Loaded at server start, updated on session end, sent to clients in `GameState.rankingTop`.
+Persisted to `server/data/rankings.json` via `server/src/ranking.ts`. Top 5 entries by cycles cleared. Loaded at server start, updated every time a boss falls, sent to clients in `lobby_list` and `lobby_update`.

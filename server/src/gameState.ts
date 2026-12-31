@@ -20,10 +20,11 @@ import { CREEP_KITS, createEmptyCooldowns } from '../../shared/src/combat';
 import {
   OverlapsObstacle,
   PLAYER_COLLISION_HALF_WIDTH as PLAYER_HALF_W,
+  ResolveDash,
   ResolveMove,
   getMoveDistanceForElapsed,
 } from '../../shared/src/world';
-import { ENHANCEMENTS, Enhancement, EnhancementId, GetStartingHiddenAbility, HIDDEN_ABILITIES } from '../../shared/src/ascension';
+import { ENHANCEMENTS, Enhancement, EnhancementId, GetStartingHiddenAbility, HIDDEN_ABILITIES, HiddenAbility } from '../../shared/src/ascension';
 import { EnemyAttack, GetEnemyProfile } from '../../shared/src/scenarios';
 import { CREEP_STATS } from '../../shared/src/creeps';
 import {
@@ -35,7 +36,6 @@ import { HiddenCast } from './ascension/HiddenCast';
 import { BuildOffer, GetMaxHiddenTier } from './ascension/offers';
 import { GetObstacleHalfExtents, GetRandomPoint, IsPlaceable } from './scenarios/placement';
 import { ScenarioManager } from './scenarios/ScenarioManager';
-import { recordCyclesForPlayers, readRankingTop } from './ranking';
 
 const ACTION_COOLDOWN_MS = 500; // 500ms cooldown on attack/dodge
 const MIN_MOVEMENT_WINDOW_MS = 16;
@@ -75,7 +75,11 @@ const PLAYER_RADIUS = 18;
 const ENEMY_RADIUS = 20;
 const ASCENSION_BREAK_MS = 15000;
 const ASCENSION_CLOSE_MS = 1500;
-const MAX_CATCH_UP_PICKS = 4;
+const REVIVE_HEALTH_RATIO = 0.2;
+const ENTRY_IMMUNITY_ID = 'entry_immunity';
+const ENTRY_IMMUNITY_MS = 3000;
+const ROOM_SPAWN_RADIUS = 170;
+const ROOM_CLEARING_RADIUS = 420;
 const HIDDEN_CAST_MS = 200;
 const DECOY_RANGE = 260;
 const POOL_TICKS = 3;
@@ -236,7 +240,6 @@ export class GameStateManager implements CombatApi {
   private batChannels: Record<string, BatChannelState> = {};
   private enemyWindups: Record<string, EnemyWindup> = {};
   private lastAcceptedMoveAtMs: Record<string, number> = {};
-  private sessionWipePendingRejoin = false;
   private readonly scenarios = new ScenarioManager();
 
   private state: GameState = {
@@ -252,52 +255,34 @@ export class GameStateManager implements CombatApi {
     enemyEffects: [],
     abilityEffects: [],
     session: undefined,
-    rankingTop: readRankingTop(),
   };
 
-  constructor() {
-    this.state.enemies = this.scenarios.SpawnEnemies(this.state.obstacles);
+  OnMapCleared?: (players: Player[], cycles: number) => void;
+
+  // A room is the peaceful place where a lobby gathers: no enemies, no pvp and no waves.
+  constructor(private readonly isRoom = false) {
+    if (isRoom) {
+      this.state.obstacles = this.state.obstacles.filter((o) =>
+        distance(o.x, o.y, WORLD_WIDTH / 2, WORLD_HEIGHT / 2) > ROOM_CLEARING_RADIUS);
+    } else {
+      this.state.enemies = this.scenarios.SpawnEnemies(this.state.obstacles);
+    }
     this.state.session = this.buildSessionMeta();
   }
 
-  private buildSessionMeta(): SessionStateMeta {
-    return {
-      ...this.scenarios.GetMeta(),
-      ascensionRemainingMs: this.ascensionEndsAtMs === null ? null : Math.max(0, this.ascensionEndsAtMs - Date.now()),
-    };
+  get AscensionCount(): number {
+    return this.ascensionCount;
   }
 
-  resetSessionState(): void {
-    this.sphynxPyramidOrder = {};
-    this.pendingAreaStrikes = [];
-    this.pendingEnemyStrikes = [];
-    this.pendingEnemyBasicAttacks = [];
-    this.pendingMedusaDodges = [];
-    this.batChannels = {};
-    this.pendingActions = [];
-    this.decoys = [];
-    this.memories = {};
-    this.ascensionEndsAtMs = null;
-    this.ascensionCount = 0;
-    this.lastAcceptedMoveAtMs = {};
-    this.sessionWipePendingRejoin = false;
-    this.scenarios.Reset();
-    const obstacles = this.scenarios.BuildObstacles();
+  HasSurvivors(): boolean {
+    return Object.values(this.state.players).some((player) => !player.isDead);
+  }
 
-    this.state = {
-      players: {},
-      enemies: this.scenarios.SpawnEnemies(obstacles),
-      summons: {},
-      totalPlayers: 0,
-      tick: 0,
-      obstacles,
-      visibilityRadius: VISIBILITY_RADIUS,
-      healPacks: {},
-      telegraphs: [],
-      enemyEffects: [],
-      abilityEffects: [],
-      session: this.buildSessionMeta(),
-      rankingTop: readRankingTop(),
+  buildSessionMeta(): SessionStateMeta {
+    return {
+      ...this.scenarios.GetMeta(),
+      ...(this.isRoom && { mapName: 'Lobby of Nihilia' }),
+      ascensionRemainingMs: this.ascensionEndsAtMs === null ? null : Math.max(0, this.ascensionEndsAtMs - Date.now()),
     };
   }
 
@@ -309,21 +294,31 @@ export class GameStateManager implements CombatApi {
     player.deathStartedAtMs = player.deathStartedAtMs || 0;
     player.deathDeadlineMs = player.deathDeadlineMs || 0;
     player.pvpEnabled = Boolean(player.pvpEnabled);
-    player.hiddenAbilityId = GetStartingHiddenAbility(player.design);
-    // Late arrivals catch up during the next break.
-    player.pendingPicks = Math.min(MAX_CATCH_UP_PICKS, this.ascensionCount);
-    if (this.ascensionEndsAtMs !== null) this.OfferAscension(player);
+    player.hiddenAbilityId ??= GetStartingHiddenAbility(player.design);
     this.lastAcceptedMoveAtMs[player.id] = Date.now();
     this.state.players[player.id] = player;
     this.state.totalPlayers = Object.keys(this.state.players).length;
     this.sphynxPyramidOrder[player.id] = [];
   }
 
+  GrantEntryImmunity(player: Player): void {
+    this.AddStatus(player, 'untouchable', ENTRY_IMMUNITY_MS, { id: ENTRY_IMMUNITY_ID, sourcePlayerId: player.id });
+  }
+
+  private EndEntryImmunity(player: Player): void {
+    player.activeStatuses = player.activeStatuses?.filter((status) => status.id !== ENTRY_IMMUNITY_ID);
+  }
+
   // Find a safe spawn position that does not overlap obstacles or other players
   findSpawnPosition(): { x: number; y: number } {
     const attempts = 1000;
     for (let i = 0; i < attempts; i++) {
-      const { x, y } = GetRandomPoint();
+      const { x, y } = this.isRoom
+        ? {
+          x: Math.round(WORLD_WIDTH / 2 + (Math.random() * 2 - 1) * ROOM_SPAWN_RADIUS),
+          y: Math.round(WORLD_HEIGHT / 2 + (Math.random() * 2 - 1) * ROOM_SPAWN_RADIUS),
+        }
+        : GetRandomPoint();
       if (!IsPlaceable({ x, y })) continue;
 
       // Avoid obstacles
@@ -382,19 +377,6 @@ export class GameStateManager implements CombatApi {
     player.isDead = true;
     player.deathStartedAtMs = Date.now();
     player.deathDeadlineMs = 0;
-  }
-
-  reenterPlayer(playerId: string): boolean {
-    const player = this.state.players[playerId];
-    if (!player || !player.isDead) return false;
-    this.respawnPlayer(player);
-    return true;
-  }
-
-  getExpiredDeadPlayerIds(now = Date.now()): string[] {
-    void now;
-    const expired: string[] = [];
-    return expired;
   }
 
   private isCooldownReady(player: Player, slot: AbilitySlot, now: number): boolean {
@@ -494,7 +476,7 @@ export class GameStateManager implements CombatApi {
   }
 
   private isPvpAllowed(attacker: Player, target: Player): boolean {
-    if (attacker.id === target.id) return false;
+    if (this.isRoom || attacker.id === target.id) return false;
     if (attacker.isDead || target.isDead) return false;
     return attacker.pvpEnabled && target.pvpEnabled;
   }
@@ -548,7 +530,8 @@ export class GameStateManager implements CombatApi {
   }
 
   GetTargets(caster: Player): CombatTarget[] {
-    const rivals = Object.values(this.state.players).filter((target) => this.isPvpAllowed(caster, target));
+    const rivals = Object.values(this.state.players).filter((target) =>
+      this.isPvpAllowed(caster, target) && !hasStatus(target, 'untouchable'));
     return [...Object.values(this.state.enemies), ...rivals];
   }
 
@@ -585,6 +568,7 @@ export class GameStateManager implements CombatApi {
 
   DealDamage(caster: Player, target: CombatTarget, baseDamage: number, source: DamageSource): number {
     if (!IsAlive(target)) return 0;
+    if (source !== 'dot') this.EndEntryImmunity(caster);
     let damage = baseDamage * caster.damageMultiplier;
     if (hasStatus(caster, 'cat_rage')) damage *= this.Tune(caster, 'ultimate.rage', 1.18);
     if (source !== 'dot' && source !== 'proc') damage = this.Tune(caster, `${source}.damage`, damage);
@@ -726,7 +710,7 @@ export class GameStateManager implements CombatApi {
 
   PickAscension(playerId: string, cardIndex: number): boolean {
     const player = this.state.players[playerId];
-    if (!player?.ascensionOffer || this.ascensionEndsAtMs === null) return false;
+    if (!player?.ascensionOffer || (!this.isRoom && this.ascensionEndsAtMs === null)) return false;
     if (!Number.isInteger(cardIndex)) return false;
     const card = player.ascensionOffer[cardIndex];
     if (!card) return false;
@@ -743,7 +727,28 @@ export class GameStateManager implements CombatApi {
     return true;
   }
 
+  // Late arrivals choose, in the room, one card for each wave the match has already beaten.
+  GrantPicks(playerId: string, picks: number, matchAscensionCount: number): void {
+    const player = this.state.players[playerId];
+    if (!player) return;
+    this.ascensionCount = matchAscensionCount;
+    player.pendingPicks += picks;
+    if (!player.ascensionOffer) this.OfferAscension(player);
+  }
+
+  private ReviveGhosts(): void {
+    for (const player of Object.values(this.state.players)) {
+      if (!player.isDead) continue;
+      player.isDead = false;
+      player.deathStartedAtMs = 0;
+      player.health = Math.max(1, Math.round(player.maxHealth * REVIVE_HEALTH_RATIO));
+    }
+  }
+
   private StartAscension(now: number): void {
+    this.ReviveGhosts();
+    const { bossPhase, cycleCount } = this.scenarios.GetMeta();
+    if (bossPhase) this.OnMapCleared?.(Object.values(this.state.players), cycleCount + 1);
     this.ascensionCount += 1;
     this.ascensionEndsAtMs = now + ASCENSION_BREAK_MS;
     for (const player of Object.values(this.state.players)) {
@@ -858,7 +863,7 @@ export class GameStateManager implements CombatApi {
   private damagePlayersInCircle(cx: number, cy: number, radius: number, damage: number, slowPct?: number, attacker?: Enemy): number {
     let hits = 0;
     for (const player of Object.values(this.state.players)) {
-      if (player.isDead) continue;
+      if (player.isDead || hasStatus(player, 'untouchable')) continue;
       if (distance(cx, cy, player.x, player.y) <= radius + PLAYER_RADIUS) {
         this.damagePlayerTarget(player, damage, attacker);
         if (slowPct && slowPct > 0) {
@@ -879,7 +884,7 @@ export class GameStateManager implements CombatApi {
     const arcCos = Math.cos((Math.max(15, Math.min(359, arcDegrees)) * Math.PI / 180) / 2);
     let hits = 0;
     for (const player of Object.values(this.state.players)) {
-      if (player.isDead) continue;
+      if (player.isDead || hasStatus(player, 'untouchable')) continue;
       const dist = distance(originX, originY, player.x, player.y);
       if (dist > range + PLAYER_RADIUS) continue;
       const safe = Math.max(0.001, dist);
@@ -903,7 +908,7 @@ export class GameStateManager implements CombatApi {
     const len = Math.max(1, length);
 
     for (const player of Object.values(this.state.players)) {
-      if (player.isDead) continue;
+      if (player.isDead || hasStatus(player, 'untouchable')) continue;
       const vx = player.x - originX;
       const vy = player.y - originY;
       const proj = vx * nx + vy * ny;
@@ -1255,12 +1260,12 @@ export class GameStateManager implements CombatApi {
 
   private CastHidden(player: Player, now: number, targetX?: number, targetY?: number): boolean {
     if (!player.hiddenAbilityId) return false;
-    const ability = HIDDEN_ABILITIES[player.hiddenAbilityId];
+    const ability: HiddenAbility = HIDDEN_ABILITIES[player.hiddenAbilityId];
     const direction = this.directionFromPlayer(player, targetX, targetY);
     const aim = typeof targetX === 'number' && typeof targetY === 'number'
       ? { x: targetX, y: targetY }
       : { x: player.x + direction.x, y: player.y + direction.y };
-    const cast = new HiddenCast(this, player, aim, this.Tune(player, 'hidden.range', 1), ability.path);
+    const cast = new HiddenCast(this, player, aim, this.Tune(player, 'hidden.range', 1), ability);
 
     this.setCooldown(player, 'hidden', this.GetCooldownMs(player, 'hidden', ability.cooldownMs), now);
     if (HIDDEN_STRATEGIES[player.hiddenAbilityId](cast) === false) {
@@ -1287,6 +1292,7 @@ export class GameStateManager implements CombatApi {
       return false;
     }
     if (!this.isCooldownReady(player, slot, now)) return false;
+    if (slot !== 'dodge') this.EndEntryImmunity(player);
     if (slot === 'hidden') return this.CastHidden(player, now, targetX, targetY);
 
     const ability = CREEP_KITS[player.design].abilities[slot];
@@ -1328,23 +1334,9 @@ export class GameStateManager implements CombatApi {
         const dir = this.directionFromPlayer(player, targetX, targetY);
         const fromX = player.x;
         const fromY = player.y;
-        const dodgeDistance = this.Tune(player, 'dodge.range', player.design === 'cat'
-          ? 176
-          : player.design === 'sphynx'
-            ? 88
-            : player.design === 'vampire'
-              ? 92
-              : player.design === 'medusa'
-                ? Math.max(150, ability.range)
-                : player.design === 'bat'
-                  ? 170
-                  : player.design === 'zombie'
-                    ? 120
-                    : 120);
+        const dodgeDistance = this.Tune(player, 'dodge.range', ability.range);
         const dashTargetX = player.x + dir.x * dodgeDistance;
         const dashTargetY = player.y + dir.y * dodgeDistance;
-            const ignoreObstacles = player.design === 'bat' || player.design === 'medusa';
-
             if (player.design === 'medusa') {
               const castDurationMs = Math.max(560, this.Tune(player, 'dodge.castMs', ability.castMs));
               const triggerAtMs = now + Math.round(castDurationMs * MEDUSA_DODGE_TRIGGER_RATIO);
@@ -1365,7 +1357,7 @@ export class GameStateManager implements CombatApi {
               };
               assignedCastStateInSwitch = true;
             } else {
-              const moved = this.dashPlayer(player.id, dashTargetX, dashTargetY, dodgeDistance, ignoreObstacles);
+              const moved = this.dashPlayer(player.id, dashTargetX, dashTargetY, dodgeDistance, ability.crossesObstacles);
               if (!moved) {
                 player.activeCooldowns.dodge = null;
                 return false;
@@ -1509,7 +1501,8 @@ export class GameStateManager implements CombatApi {
   }
 
   private IsMovementLocked(player: Player): boolean {
-    if (player.isDead || hasStatus(player, 'petrify')) return true;
+    if (player.isDead) return false;
+    if (hasStatus(player, 'petrify')) return true;
     if (player.design !== 'medusa' || !player.castState) return false;
     if (player.castState.slot === 'dodge') return true;
     return player.castState.slot === 'special' &&
@@ -1554,7 +1547,7 @@ export class GameStateManager implements CombatApi {
       clampedY = Math.max(0, Math.min(WORLD_HEIGHT, player.y + dy));
     }
 
-    const resolved = ResolveMove(player, { x: clampedX, y: clampedY }, this.state.obstacles);
+    const resolved = ResolveMove(player, { x: clampedX, y: clampedY }, player.isDead ? [] : this.state.obstacles);
     if (resolved.x === prevX && resolved.y === prevY) return false;
     player.x = resolved.x;
     player.y = resolved.y;
@@ -1608,7 +1601,6 @@ export class GameStateManager implements CombatApi {
         obstacles: [],
         visibilityRadius: this.state.visibilityRadius,
         session: this.buildSessionMeta(),
-        rankingTop: this.state.rankingTop,
       };
     }
 
@@ -1690,7 +1682,6 @@ export class GameStateManager implements CombatApi {
       enemyEffects: visibleEnemyEffects,
       abilityEffects: visibleAbilityEffects,
       session: this.buildSessionMeta(),
-      rankingTop: this.state.rankingTop,
     };
   }
 
@@ -1717,21 +1708,6 @@ export class GameStateManager implements CombatApi {
     const resolved = ResolveMove(enemy, { x: candidateX, y: candidateY }, this.state.obstacles);
     enemy.x = resolved.x;
     enemy.y = resolved.y;
-  }
-
-  private respawnPlayer(player: Player): void {
-    this.stopBatUltimateChannel(player.id, false);
-    this.sessionWipePendingRejoin = false;
-    this.lastAcceptedMoveAtMs[player.id] = Date.now();
-    const spawn = this.findSpawnPosition();
-    this.DisplacePlayer(player, spawn.x, spawn.y);
-    player.health = player.maxHealth;
-    player.action = 'idle';
-    player.activeStatuses = [];
-    player.castState = null;
-    player.isDead = false;
-    player.deathStartedAtMs = 0;
-    player.deathDeadlineMs = 0;
   }
 
   private updateEnemies(): void {
@@ -2090,7 +2066,6 @@ export class GameStateManager implements CombatApi {
       }
     }
 
-    this.handleSessionWipeIfNeeded();
   }
 
   incrementTick(): void {
@@ -2101,7 +2076,7 @@ export class GameStateManager implements CombatApi {
   }
 
   private handleEnemyClearIfNeeded(): void {
-    if (this.state.totalPlayers <= 0) return;
+    if (this.isRoom || !this.HasSurvivors()) return;
     if (Object.keys(this.state.enemies).length > 0) return;
 
     const now = Date.now();
@@ -2135,65 +2110,21 @@ export class GameStateManager implements CombatApi {
     this.state.session = this.buildSessionMeta();
   }
 
-  private handleSessionWipeIfNeeded(): void {
-    const someoneAlive = Object.values(this.state.players).some((player) => !player.isDead);
-    if (someoneAlive) {
-      this.sessionWipePendingRejoin = false;
-    }
-  }
-
-  private commitRankingRun(players: Player[], cycles: number): void {
-    try {
-      this.state.rankingTop = recordCyclesForPlayers(players.map((p) => ({ nickname: p.nickname, cycles })));
-    } catch (err) {
-      console.error('Failed to record ranking:', err);
-    }
-  }
-
   getPlayerCount(): number {
     return Object.keys(this.state.players).length;
   }
 
   // Dash the player toward target world coordinates by up to maxDistance,
   // avoiding obstacles. Returns true if the player was moved.
-  dashPlayer(playerId: string, targetX: number, targetY: number, maxDistance = 120, ignoreObstacles = false): boolean {
+  dashPlayer(playerId: string, targetX: number, targetY: number, maxDistance: number, crossesObstacles = false): boolean {
     const player = this.state.players[playerId];
-    if (!player) return false;
-    if (player.isDead) return false;
+    if (!player || player.isDead) return false;
 
-    const DASH_DISTANCE = Math.max(12, maxDistance);
-
-    const dx = targetX - player.x;
-    const dy = targetY - player.y;
-    const dist = Math.sqrt(dx * dx + dy * dy);
-    if (dist <= 0.001) return false;
-
-    const nx = dx / dist;
-    const ny = dy / dist;
-
-    if (ignoreObstacles) {
-      const nxPos = Math.max(0, Math.min(WORLD_WIDTH, Math.round(player.x + nx * DASH_DISTANCE)));
-      const nyPos = Math.max(0, Math.min(WORLD_HEIGHT, Math.round(player.y + ny * DASH_DISTANCE)));
-      this.DisplacePlayer(player, nxPos, nyPos);
-      player.action = 'dodge';
-      player.lastActionTime = Date.now();
-      return true;
-    }
-
-    // Try full dash, then step down if blocked
-    for (let d = DASH_DISTANCE; d > 0; d -= 4) {
-      const nxPos = Math.max(0, Math.min(WORLD_WIDTH, Math.round(player.x + nx * d)));
-      const nyPos = Math.max(0, Math.min(WORLD_HEIGHT, Math.round(player.y + ny * d)));
-
-      const blocked = this.state.obstacles.some(o => OverlapsObstacle(nxPos, nyPos, o));
-      if (!blocked) {
-        this.DisplacePlayer(player, nxPos, nyPos);
-        player.action = 'dodge';
-        player.lastActionTime = Date.now();
-        return true;
-      }
-    }
-
-    return false;
+    const landing = ResolveDash(player, { x: targetX, y: targetY }, maxDistance, crossesObstacles ? [] : this.state.obstacles);
+    if (!landing) return false;
+    this.DisplacePlayer(player, landing.x, landing.y);
+    player.action = 'dodge';
+    player.lastActionTime = Date.now();
+    return true;
   }
 }

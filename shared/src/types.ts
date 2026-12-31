@@ -13,6 +13,7 @@ export const WORLD_WIDTH = 3200;
 export const WORLD_HEIGHT = 2400;
 export const VISIBILITY_RADIUS = 980;
 export const TICK_INTERVAL_MS = 50;
+export const MAX_LOBBY_PLAYERS = 10;
 
 export type CreepDesign = 'ghost' | 'bat' | 'cat' | 'vampire' | 'zombie' | 'medusa' | 'sphynx';
 export type { EnemyType, MapId };
@@ -237,14 +238,71 @@ export interface GameState {
   enemyEffects?: EnemyTriggerEffect[];
   abilityEffects?: AbilityEffect[];
   session?: SessionStateMeta;
-  rankingTop?: RankingEntry[];
 }
 
-// Client -> Server events
-export interface PlayerJoinEvent {
-  type: 'player_join';
+export type LobbyPhase = 'waiting' | 'countdown' | 'playing';
+
+export interface LobbyMember {
+  id: string;
   nickname: string;
-  creepDesign?: CreepDesign;
+  design: CreepDesign;
+  status: 'room' | 'alive' | 'ghost';
+  hiddenAbilityId: HiddenAbilityId | null;
+  enhancements: Partial<Record<EnhancementId, number>>;
+  pendingPicks: number;
+}
+
+export interface LobbyView {
+  code: string;
+  isPublic: boolean;
+  phase: LobbyPhase;
+  masterId: string;
+  countdownRemainingMs: number | null;
+  members: LobbyMember[];
+  match: SessionStateMeta | null;
+}
+
+export interface LobbySummary {
+  code: string;
+  masterNickname: string;
+  players: number;
+  match: SessionStateMeta | null;
+}
+
+export type LobbyError = 'not_found' | 'lobby_full' | 'server_full';
+
+// Client -> Server events
+export interface LobbyCreateEvent {
+  type: 'lobby_create';
+  nickname: string;
+  creepDesign: CreepDesign;
+}
+
+export interface LobbyJoinEvent {
+  type: 'lobby_join';
+  code: string;
+  nickname: string;
+  creepDesign: CreepDesign;
+}
+
+export interface LobbySelectCreepEvent {
+  type: 'lobby_select_creep';
+  creepDesign: CreepDesign;
+}
+
+export interface LobbySetPublicEvent {
+  type: 'lobby_set_public';
+  isPublic: boolean;
+}
+
+// The master starts the countdown
+export interface LobbyStartEvent {
+  type: 'lobby_start';
+}
+
+// A late arrival leaves the room for the ongoing match
+export interface LobbyEnterEvent {
+  type: 'lobby_enter';
 }
 
 export interface PlayerMoveEvent {
@@ -287,10 +345,6 @@ export interface ChatMessageEvent {
   text: string;
 }
 
-export interface PlayerReenterEvent {
-  type: 'player_reenter';
-}
-
 export interface PlayerTogglePvpEvent {
   type: 'player_toggle_pvp';
   enabled: boolean;
@@ -302,14 +356,18 @@ export interface AscensionPickEvent {
 }
 
 export type ClientToServerEvent = 
-  | PlayerJoinEvent 
+  | LobbyCreateEvent
+  | LobbyJoinEvent
+  | LobbySelectCreepEvent
+  | LobbySetPublicEvent
+  | LobbyStartEvent
+  | LobbyEnterEvent
   | PlayerMoveEvent 
   | PlayerAttackEvent 
   | PlayerDodgeEvent 
   | AbilityCastEvent
   | AbilityHoldEvent
   | ChatMessageEvent
-  | PlayerReenterEvent
   | PlayerTogglePvpEvent
   | AscensionPickEvent;
 
@@ -319,14 +377,27 @@ export interface GameStateUpdateEvent {
   state: GameState;
 }
 
-export interface PlayerJoinedEvent {
-  type: 'player_joined';
-  player: Player;
+export interface LobbyListEvent {
+  type: 'lobby_list';
+  lobbies: LobbySummary[];
+  rankingTop: RankingEntry[];
 }
 
-export interface PlayerLeftEvent {
-  type: 'player_left';
-  playerId: string;
+export interface LobbyUpdateEvent {
+  type: 'lobby_update';
+  lobby: LobbyView;
+  rankingTop: RankingEntry[];
+}
+
+export interface LobbyErrorEvent {
+  type: 'lobby_error';
+  reason: LobbyError;
+}
+
+export interface GameOverEvent {
+  type: 'game_over';
+  mapName: string;
+  cycles: number;
 }
 
 export interface ChatBroadcastEvent {
@@ -337,10 +408,6 @@ export interface ChatBroadcastEvent {
   timestamp: number;
 }
 
-export interface ServerFullEvent {
-  type: 'server_full';
-}
-
 export interface JoinSuccessEvent {
   type: 'join_success';
   playerId: string;
@@ -349,8 +416,9 @@ export interface JoinSuccessEvent {
 
 export type ServerToClientEvent = 
   | GameStateUpdateEvent 
-  | PlayerJoinedEvent 
-  | PlayerLeftEvent 
+  | LobbyListEvent
+  | LobbyUpdateEvent
+  | LobbyErrorEvent
+  | GameOverEvent
   | ChatBroadcastEvent 
-  | ServerFullEvent 
   | JoinSuccessEvent;

@@ -1,10 +1,15 @@
-import { ServerToClientEvent, ClientToServerEvent, GameState, CreepDesign, AbilitySlot } from '../../../shared/src/types';
+import {
+  ServerToClientEvent, ClientToServerEvent, GameState, CreepDesign, AbilitySlot, GameOverEvent, LobbyError, LobbyListEvent, LobbyUpdateEvent,
+} from '../../../shared/src/types';
 
 type ConnectedCallback = () => void;
 type JoinSuccessCallback = (playerId: string, state: GameState) => void;
 type GameStateCallback = (state: GameState) => void;
 type ChatCallback = (playerId: string, nickname: string, text: string, timestamp: number) => void;
-type ServerFullCallback = () => void;
+type LobbyListCallback = (event: LobbyListEvent) => void;
+type LobbyUpdateCallback = (event: LobbyUpdateEvent) => void;
+type LobbyErrorCallback = (reason: LobbyError) => void;
+type GameOverCallback = (event: GameOverEvent) => void;
 type ErrorCallback = () => void;
 
 export class GameClient {
@@ -13,7 +18,10 @@ export class GameClient {
   private joinSuccessCb?: JoinSuccessCallback;
   private gameStateCb?: GameStateCallback;
   private chatCb?: ChatCallback;
-  private serverFullCb?: ServerFullCallback;
+  private lobbyListCb?: LobbyListCallback;
+  private lobbyUpdateCb?: LobbyUpdateCallback;
+  private lobbyErrorCb?: LobbyErrorCallback;
+  private gameOverCb?: GameOverCallback;
   private errorCb?: ErrorCallback;
 
   constructor(url: string) {
@@ -48,14 +56,43 @@ export class GameClient {
       case 'chat_broadcast':
         this.chatCb?.(msg.playerId, msg.nickname, msg.text, msg.timestamp);
         break;
-      case 'server_full':
-        this.serverFullCb?.();
+      case 'lobby_list':
+        this.lobbyListCb?.(msg);
+        break;
+      case 'lobby_update':
+        this.lobbyUpdateCb?.(msg);
+        break;
+      case 'lobby_error':
+        this.lobbyErrorCb?.(msg.reason);
+        break;
+      case 'game_over':
+        this.gameOverCb?.(msg);
         break;
     }
   }
 
-  join(nickname: string, creepDesign?: CreepDesign): void {
-    this.send({ type: 'player_join', nickname, creepDesign });
+  CreateLobby(nickname: string, creepDesign: CreepDesign): void {
+    this.send({ type: 'lobby_create', nickname, creepDesign });
+  }
+
+  JoinLobby(code: string, nickname: string, creepDesign: CreepDesign): void {
+    this.send({ type: 'lobby_join', code, nickname, creepDesign });
+  }
+
+  SelectCreep(creepDesign: CreepDesign): void {
+    this.send({ type: 'lobby_select_creep', creepDesign });
+  }
+
+  SetLobbyPublic(isPublic: boolean): void {
+    this.send({ type: 'lobby_set_public', isPublic });
+  }
+
+  StartLobby(): void {
+    this.send({ type: 'lobby_start' });
+  }
+
+  EnterMatch(): void {
+    this.send({ type: 'lobby_enter' });
   }
 
   sendMove(x: number, y: number, epoch: number): void {
@@ -64,11 +101,6 @@ export class GameClient {
 
   sendAttack(x?: number, y?: number): void {
     this.send({ type: 'player_attack', x, y });
-  }
-
-  sendDodge(): void {
-    // Default dodge without direction
-    this.send({ type: 'player_dodge' });
   }
 
   sendDodgeTo(x: number, y: number): void {
@@ -91,10 +123,6 @@ export class GameClient {
     this.send({ type: 'ascension_pick', cardIndex });
   }
 
-  sendReenter(): void {
-    this.send({ type: 'player_reenter' });
-  }
-
   sendPvpToggle(enabled: boolean): void {
     this.send({ type: 'player_toggle_pvp', enabled });
   }
@@ -113,6 +141,9 @@ export class GameClient {
   onJoinSuccess(cb: JoinSuccessCallback): void { this.joinSuccessCb = cb; }
   onGameStateUpdate(cb: GameStateCallback): void { this.gameStateCb = cb; }
   onChatMessage(cb: ChatCallback): void { this.chatCb = cb; }
-  onServerFull(cb: ServerFullCallback): void { this.serverFullCb = cb; }
+  OnLobbyList(cb: LobbyListCallback): void { this.lobbyListCb = cb; }
+  OnLobbyUpdate(cb: LobbyUpdateCallback): void { this.lobbyUpdateCb = cb; }
+  OnLobbyError(cb: LobbyErrorCallback): void { this.lobbyErrorCb = cb; }
+  OnGameOver(cb: GameOverCallback): void { this.gameOverCb = cb; }
   onError(cb: ErrorCallback): void { this.errorCb = cb; }
 }

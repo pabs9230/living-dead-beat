@@ -1,6 +1,6 @@
-import { CREEP_STATS, type CreepDesign } from '../../../shared/src/creeps';
-import { CREEP_PRESENTATION_ORDER, SPRITE_COLORS, getCreepPresentation } from '../domains/creeps/presentation';
-import { drawGhost, drawBat, drawCat, drawVampire, drawZombie, drawMedusa, drawSphynx } from '../rendering/sprites';
+import { CREEP_STATS, IsPlayableCreep, type CreepDesign } from '../../../shared/src/creeps';
+import { CREEP_PRESENTATION_ORDER, getCreepPresentation } from '../domains/creeps/presentation';
+import { DrawCreep } from '../rendering/creep_preview';
 
 type Preview = {
   canvas: HTMLCanvasElement;
@@ -8,7 +8,6 @@ type Preview = {
   design: CreepDesign;
   isWip: boolean;
   name: string;
-  colorIdx: number;
   displayW: number;
   displayH: number;
   dpr: number;
@@ -41,11 +40,12 @@ export class CreepsShowcase {
     for (let i = 0; i < designs.length; i++) {
       const d = designs[i];
       const presentation = getCreepPresentation(d);
+      const isWip = !IsPlayableCreep(d);
       const wrapper = document.createElement('div');
       wrapper.className = 'creep';
       wrapper.tabIndex = 0;
       wrapper.setAttribute('role', 'button');
-      wrapper.setAttribute('aria-label', `Select ${presentation.displayName} creep`);
+      wrapper.setAttribute('aria-label', isWip ? `${presentation.displayName} stats, work in progress` : `Select ${presentation.displayName} creep`);
       wrapper.setAttribute('aria-haspopup', 'dialog');
       wrapper.setAttribute('aria-expanded', 'false');
 
@@ -66,7 +66,7 @@ export class CreepsShowcase {
       label.textContent = presentation.displayName;
       wrapper.appendChild(label);
 
-      if (presentation.isWip) {
+      if (isWip) {
         wrapper.classList.add('is-wip');
         const wipBadge = document.createElement('div');
         wipBadge.className = 'wip-badge';
@@ -79,12 +79,13 @@ export class CreepsShowcase {
       const ctx = canvas.getContext('2d')!;
       // scale drawing so 1 unit == 1 CSS pixel (avoid manual scaling in draw routines)
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const preview = { canvas, ctx, design: d, isWip: presentation.isWip, name: presentation.displayName, colorIdx: i % SPRITE_COLORS.length, displayW: displaySize, displayH: displaySize, dpr, wrapper };
+      const preview = { canvas, ctx, design: d, isWip, name: presentation.displayName, displayW: displaySize, displayH: displaySize, dpr, wrapper };
       this.previews.push(preview);
 
       const select = () => {
-        this.setSelectedDesign(d);
         this.showStatsPopover(preview);
+        if (isWip) return;
+        this.setSelectedDesign(d);
         this.selectCb?.(d);
       };
 
@@ -333,19 +334,7 @@ export class CreepsShowcase {
     ctx.fillStyle = 'rgba(0,0,0,0.28)';
     ctx.beginPath(); ctx.ellipse(0, 26, 20, 7, 0, 0, Math.PI*2); ctx.fill();
 
-    const colors = SPRITE_COLORS[p.colorIdx];
-    const design = p.design;
-
-    switch (design) {
-      case 'ghost': drawGhost(ctx, bob, colors, time, false, idx); break;
-      case 'bat': drawBat(ctx, bob, colors, time, false, idx); break;
-      case 'cat': drawCat(ctx, bob, colors, time, false, idx); break;
-      case 'vampire': drawVampire(ctx, bob, colors, time, false, idx); break;
-      case 'zombie': drawZombie(ctx, bob, colors, time, false, idx); break;
-      case 'medusa': drawMedusa(ctx, bob, colors, time, false, idx); break;
-      case 'sphynx': drawSphynx(ctx, bob, colors, time, false, idx); break;
-      default: drawGhost(ctx, bob, colors, time, false, idx); break;
-    }
+    DrawCreep(ctx, p.design, bob, time);
 
     ctx.restore();
 

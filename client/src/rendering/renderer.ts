@@ -5,6 +5,7 @@ import { GetEnemyProfile, SCENARIOS } from '../../../shared/src/scenarios';
 import { ENEMY_SPRITES } from './enemies';
 import { SCENARIO_THEMES, type FogStyle } from './scenarios';
 import { DrawAbilityEffect, type ActiveAbilityEffect } from './ability_effects';
+import { isTouchDevice } from '../domains/controls/device';
 import { SPRITE_COLORS, type SpritePalette } from '../domains/creeps/presentation';
 
 const MAX_GLIDE_DISTANCE = 240;
@@ -13,6 +14,10 @@ const GLIDE_DECAY_MS = 35;
 const ENEMY_LERP_MS = TICK_INTERVAL_MS * 2;
 const ENEMY_TILT_EASE_MS = 90;
 const MEDUSA_SPECIAL_IMPACT_PROGRESS = 1000 / 1450;
+// How much of the world a phone shows from top to bottom. Bigger screens keep the normal scale.
+const TOUCH_VIEW_HEIGHT = 630;
+const ENEMY_RANGE_WARNING_DISTANCE = 190;
+const ENEMY_RANGE_WINDUP_MS = 240;
 
 function getStatusRemainingMs(statuses: Array<{ kind: string; remainingMs: number }> | undefined, kind: string): number {
   if (!statuses || statuses.length === 0) return 0;
@@ -54,6 +59,8 @@ interface InterpolatedPlayer {
   castDurationMs: number;
   castTargetX: number | null;
   castTargetY: number | null;
+  isGhost: boolean;
+  immunityRemainingMs: number;
   isPetrified: boolean;
   petrifyRemainingMs: number;
   isCatRaging: boolean;
@@ -81,6 +88,8 @@ interface InterpolatedEnemy {
   visibilityAlpha: number;
   targetVisibility: number;
   lastAttackTime: number;
+  attackSeenAtMs: number;
+  attackRange: number;
   facingSign: number;
   tilt: number;
   isPetrified: boolean;
@@ -156,6 +165,7 @@ export class GameRenderer {
   private static DESIGNS = ['ghost','bat','cat','vampire','zombie','medusa','sphynx'];
   private centerScene = false; // when true, camera centers on world center instead of local player
   private viewScale = 1;
+  private readonly isTouch = isTouchDevice();
   // transient chat bubbles keyed by playerId
   private chatBubbles: Map<string, { text: string; start: number; duration: number; lines?: string[] }> = new Map();
   // ambient particles
@@ -169,7 +179,7 @@ export class GameRenderer {
   private damageBursts: DamageBurst[] = [];
   private nextDamageBurstId = 1;
   private mapTransition: MapTransitionState | null = null;
-  private hasAnnouncedCurrentMap = false;
+  private currentMapName = '';
   private audioContext: AudioContext | null = null;
   private localPositionGetter: (() => { x: number; y: number }) | null = null;
   private prevPredictedX: number | null = null;
@@ -234,11 +244,8 @@ export class GameRenderer {
     // is in physical pixels for crisp rendering on high-DPI screens.
     this.syncCanvasMetrics();
     // Reduce particle load on touch devices for better mobile performance
-    const isTouchDevice = (navigator.maxTouchPoints && navigator.maxTouchPoints > 0) || ('ontouchstart' in window) || (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
-    if (isTouchDevice) {
+    if (this.isTouch) {
       this.PARTICLE_COUNT = 200;
-      // On touch screens we zoom out slightly to approximate desktop-level battlefield visibility.
-      this.viewScale = 0.86;
     }
     this.createParticleSprites();
     this.initParticles();
@@ -251,6 +258,7 @@ export class GameRenderer {
     const inferred = rect.width > 0 ? this.canvas.width / rect.width : (window.devicePixelRatio || 1);
     this.dpr = Math.max(0.6, inferred);
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    if (this.isTouch && rect.height > 0) this.viewScale = Math.min(1, rect.height / TOUCH_VIEW_HEIGHT);
   }
 
   // Change the canvas cursor style at runtime (e.g., 'default', 'pointer', 'crosshair', 'none')
@@ -293,7 +301,7 @@ export class GameRenderer {
     const nextMapId = state.session?.mapId ?? this.currentMapId;
     const nextMapName = state.session?.mapName ?? SCENARIOS[nextMapId].name;
     const nextCycleCount = state.session?.cycleCount ?? 0;
-    if (nextMapId !== this.currentMapId || !this.hasAnnouncedCurrentMap) {
+    if (nextMapName !== this.currentMapName) {
       this.mapTransition = {
         mapId: nextMapId,
         mapName: nextMapName,
@@ -302,7 +310,7 @@ export class GameRenderer {
         durationMs: 2200,
       };
       this.playMapTransitionChime(nextMapId);
-      this.hasAnnouncedCurrentMap = true;
+      this.currentMapName = nextMapName;
     }
     this.currentMapId = nextMapId;
     this.fogStyle = SCENARIO_THEMES[this.currentMapId].fog;
@@ -328,6 +336,7 @@ export class GameRenderer {
       const catRageRemainingMs = getStatusRemainingMs(player.activeStatuses as Array<{ kind: string; remainingMs: number }> | undefined, 'cat_rage');
       const sphynxArmorRemainingMs = getStatusRemainingMs(player.activeStatuses as Array<{ kind: string; remainingMs: number }> | undefined, 'golden_armor');
       const healBurstRemainingMs = getStatusRemainingMs(player.activeStatuses as Array<{ kind: string; remainingMs: number }> | undefined, 'heal_pack_blessing');
+      const immunityRemainingMs = getStatusRemainingMs(player.activeStatuses, 'untouchable');
       const interp = this.interpolated.get(id);
       if (interp) {
         const prevHealth = interp.health;
@@ -354,6 +363,8 @@ export class GameRenderer {
         interp.statSpeed = player.statSpeed;
         interp.statDodge = player.statDodge;
         interp.targetVisibility = 1;
+        interp.isGhost = player.isDead;
+        interp.immunityRemainingMs = immunityRemainingMs;
         interp.isPetrified = petrifyRemainingMs > 0;
         interp.petrifyRemainingMs = petrifyRemainingMs;
         interp.isCatRaging = catRageRemainingMs > 0;
@@ -437,6 +448,8 @@ export class GameRenderer {
           castDurationMs: player.castState?.castDurationMs ?? 0,
           castTargetX: typeof player.castState?.targetX === 'number' ? player.castState.targetX : null,
           castTargetY: typeof player.castState?.targetY === 'number' ? player.castState.targetY : null,
+          isGhost: player.isDead,
+          immunityRemainingMs,
           isPetrified: petrifyRemainingMs > 0,
           petrifyRemainingMs,
           isCatRaging: catRageRemainingMs > 0,
@@ -483,6 +496,8 @@ export class GameRenderer {
         interp.isDying = false;
         interp.deathStartedAtMs = 0;
         interp.deathDurationMs = ENEMY_DEATH_ANIM_MS;
+        if (enemy.lastAttackTime > interp.lastAttackTime) interp.attackSeenAtMs = nowPerfMs;
+        interp.attackRange = enemy.attackRange;
         interp.lastAttackTime = Math.max(interp.lastAttackTime, enemy.lastAttackTime);
         const damage = Math.max(0, prevHealth - enemy.health);
         if (damage >= 1) {
@@ -505,6 +520,8 @@ export class GameRenderer {
           visibilityAlpha: 0,
           targetVisibility: 1,
           lastAttackTime: enemy.lastAttackTime,
+          attackSeenAtMs: -Infinity,
+          attackRange: enemy.attackRange,
           facingSign: 1,
           tilt: 0,
           isPetrified: petrifyRemainingMs > 0,
@@ -905,6 +922,8 @@ export class GameRenderer {
 
     this.DrawAbilityEffects(ctx, false);
 
+    this.DrawEnemyRanges(ctx);
+
     // Draw enemies
     for (const [id, enemy] of this.interpolatedEnemies) {
       if (enemy.visibilityAlpha <= 0.02) {
@@ -1082,6 +1101,35 @@ export class GameRenderer {
     ctx.fillStyle = `rgba(220,226,232,${(0.68 * alpha).toFixed(3)})`;
     ctx.font = '12px Courier New, monospace';
     ctx.fillText(subtitle, width / 2, panelY + 94);
+    ctx.restore();
+  }
+
+  // The reach of basic attacks: faint when the player gets close, bright while the hit is coming.
+  private DrawEnemyRanges(ctx: CanvasRenderingContext2D): void {
+    const local = this.interpolated.get(this.localPlayerId);
+    if (!local || local.isGhost) return;
+    ctx.save();
+    for (const enemy of this.interpolatedEnemies.values()) {
+      if (enemy.isDying || enemy.isPetrified) continue;
+      const gap = Math.hypot(enemy.currentX - local.currentX, enemy.currentY - local.currentY) - enemy.attackRange;
+      const windup = (this.time - enemy.attackSeenAtMs) / ENEMY_RANGE_WINDUP_MS;
+      const isAttacking = windup >= 0 && windup <= 1;
+      const closeness = Math.min(1, 1 - gap / ENEMY_RANGE_WARNING_DISTANCE);
+      if (closeness <= 0 && !isAttacking) continue;
+
+      ctx.globalAlpha = enemy.visibilityAlpha * (isAttacking ? 1 : closeness * 0.9);
+      ctx.beginPath();
+      ctx.arc(enemy.currentX, enemy.currentY, enemy.attackRange, 0, Math.PI * 2);
+      ctx.strokeStyle = isAttacking ? '#ffd27a' : '#ff5a6e';
+      ctx.lineWidth = isAttacking ? 3 : 1.5;
+      ctx.setLineDash(isAttacking ? [] : [6, 5]);
+      ctx.stroke();
+      if (!isAttacking) continue;
+      ctx.beginPath();
+      ctx.arc(enemy.currentX, enemy.currentY, enemy.attackRange * windup, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255, 90, 70, 0.3)';
+      ctx.fill();
+    }
     ctx.restore();
   }
 
@@ -2528,7 +2576,7 @@ export class GameRenderer {
     const x = interp.currentX;
     const y = interp.currentY;
     const colors = SPRITE_COLORS[interp.colorIdx ?? (interp.spriteVariant % SPRITE_COLORS.length)];
-    const design = interp.design || GameRenderer.DESIGNS[0];
+    const design = interp.isGhost ? 'ghost' : interp.design || GameRenderer.DESIGNS[0];
     const isRoleAnimated = design === 'bat' || design === 'cat' || design === 'vampire' || design === 'zombie' || design === 'medusa' || design === 'sphynx';
     const actionFacing = (interp.action === 'attack' || interp.action === 'special' || interp.action === 'ultimate')
       ? (interp.aimAngle ?? interp.facingAngle)
@@ -2545,7 +2593,7 @@ export class GameRenderer {
       : 0;
 
     ctx.save();
-    ctx.globalAlpha = Math.max(0.08, Math.min(1, interp.visibilityAlpha));
+    ctx.globalAlpha = Math.max(0.08, Math.min(1, interp.visibilityAlpha)) * (interp.isGhost ? 0.5 : 1);
     ctx.translate(x, y);
 
     if (healBurstStrength > 0.01) {
@@ -2711,7 +2759,8 @@ export class GameRenderer {
 
     ctx.restore();
 
-    this.drawHealthBar(ctx, x, y - 46, interp.health, interp.maxHealth, isLocal);
+    if (interp.immunityRemainingMs > 0) this.DrawImmunity(ctx, x, y, interp.immunityRemainingMs);
+    if (!interp.isGhost) this.drawHealthBar(ctx, x, y - 46, interp.health, interp.maxHealth, isLocal);
 
     // Nickname label
     const healthColor = this.getHealthColor(interp.health, interp.maxHealth);
@@ -2720,6 +2769,21 @@ export class GameRenderer {
     ctx.fillStyle = 'rgba(0,0,0,0.65)'; ctx.fillRect(x - textWidth / 2 - 3, labelY - 14, textWidth + 6, 14);
     ctx.fillStyle = healthColor;
     ctx.fillText(interp.nickname, x, labelY);
+    ctx.restore();
+  }
+
+  // Blinks during the last second as a warning.
+  private DrawImmunity(ctx: CanvasRenderingContext2D, x: number, y: number, remainingMs: number): void {
+    const isEnding = remainingMs < 1000;
+    ctx.save();
+    ctx.globalAlpha = isEnding ? 0.55 + 0.45 * Math.sin(this.time * 0.025) : 1;
+    ctx.fillStyle = 'rgba(150, 215, 255, 0.16)';
+    ctx.strokeStyle = 'rgba(190, 232, 255, 0.95)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(x, y, 40, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
     ctx.restore();
   }
 

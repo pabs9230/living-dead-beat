@@ -57,6 +57,8 @@ function GivePick(game: GameStateManager, player: Player, id: EnhancementId): vo
 }
 
 function StartBreak(game: GameStateManager): void {
+	const hero = game.getPlayer('hero')!;
+	Object.assign(hero, { isDead: false, health: hero.maxHealth });
 	game.getState().enemies = {};
 	Advance(game, 50);
 	assert.notStrictEqual(game.getVisibleStateForPlayer('hero').session?.ascensionRemainingMs, null);
@@ -136,6 +138,23 @@ function CheckSpecificEnhancements(): void {
 	assert.deepStrictEqual(boss.activeStatuses?.map((status) => status.kind), ['slow']);
 }
 
+function CheckLineShots(): void {
+	Math.random = () => 0.5;
+	const GetHits = (id: HiddenAbilityId): string[] => {
+		const enemies = [CreateDummy('far', 1180, 1000), CreateDummy('near', 1060, 1000), CreateDummy('middle', 1120, 1000)];
+		const { game, player } = CreateGame(HIDDEN_ABILITIES[id].design, enemies);
+		player.hiddenAbilityId = id;
+		assert.ok(game.tryCastAbility('hero', 'hidden', 1300, 1000));
+		const [line] = game.getState().abilityEffects!;
+		const isCutShort = line.length! < 200;
+		assert.strictEqual(isCutShort, (HIDDEN_ABILITIES[id] as HiddenAbility).maxHits !== undefined, `${id} is drawn with the wrong length`);
+		return enemies.filter((enemy) => enemy.health < enemy.maxHealth).map((enemy) => enemy.id).sort();
+	};
+	assert.deepStrictEqual(GetHits('venom_spit'), ['far', 'middle', 'near']);
+	assert.deepStrictEqual(GetHits('sun_dart'), ['middle', 'near']);
+	assert.deepStrictEqual(GetHits('shadow_claw'), ['near']);
+}
+
 function CheckBreak(): void {
 	Math.random = realRandom;
 	const { game, player } = CreateGame('cat', []);
@@ -172,14 +191,15 @@ function CheckBreak(): void {
 
 	const late = CreatePlayer('bat', 'late');
 	game.addPlayer(late);
-	assert.strictEqual(late.pendingPicks, 4);
+	assert.strictEqual(late.pendingPicks, 0);
 	StartBreak(game);
-	for (let pick = 0; pick < 5; pick++) assert.ok(game.PickAscension('late', 0));
+	assert.ok(game.PickAscension('late', 0));
 	assert.strictEqual(game.PickAscension('late', 0), false);
 }
 
 CheckHiddenAbilities();
 CheckEnhancements();
 CheckSpecificEnhancements();
+CheckLineShots();
 CheckBreak();
 console.log('ascension checks passed');
