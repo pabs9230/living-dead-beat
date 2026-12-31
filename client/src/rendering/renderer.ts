@@ -180,59 +180,11 @@ export class GameRenderer {
   private nextDamageBurstId = 1;
   private mapTransition: MapTransitionState | null = null;
   private currentMapName = '';
-  private audioContext: AudioContext | null = null;
   private localPositionGetter: (() => { x: number; y: number }) | null = null;
   private prevPredictedX: number | null = null;
   private prevPredictedY: number | null = null;
   private glideX = 0;
   private glideY = 0;
-
-  private ensureAudioContext(): AudioContext | null {
-    if (this.audioContext) return this.audioContext;
-    const AudioContextCtor = window.AudioContext || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioContextCtor) return null;
-    try {
-      this.audioContext = new AudioContextCtor();
-      return this.audioContext;
-    } catch {
-      return null;
-    }
-  }
-
-  private playMapTransitionChime(mapId: MapId): void {
-    const ac = this.ensureAudioContext();
-    if (!ac) return;
-    void ac.resume().catch(() => undefined);
-
-    const { notes, wave, filterHz } = SCENARIO_THEMES[mapId].chime;
-    const now = ac.currentTime + 0.02;
-    const master = ac.createGain();
-    master.gain.setValueAtTime(0.0001, now);
-    master.gain.exponentialRampToValueAtTime(0.045, now + 0.05);
-    master.gain.exponentialRampToValueAtTime(0.0001, now + 1.2);
-    master.connect(ac.destination);
-
-    notes.forEach((freq, index) => {
-      const osc = ac.createOscillator();
-      const gain = ac.createGain();
-      const filter = ac.createBiquadFilter();
-      const noteStart = now + index * 0.08;
-      const noteEnd = noteStart + 0.42 + index * 0.05;
-      osc.type = wave;
-      osc.frequency.setValueAtTime(freq, noteStart);
-      gain.gain.setValueAtTime(0.0001, noteStart);
-      gain.gain.exponentialRampToValueAtTime(index === notes.length - 1 ? 0.2 : 0.12, noteStart + 0.04);
-      gain.gain.exponentialRampToValueAtTime(0.0001, noteEnd);
-      filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(filterHz, noteStart);
-      filter.Q.value = 0.8;
-      osc.connect(gain);
-      gain.connect(filter);
-      filter.connect(master);
-      osc.start(noteStart);
-      osc.stop(noteEnd + 0.03);
-    });
-  }
 
   constructor(canvas: HTMLCanvasElement, localPlayerId: string) {
     this.canvas = canvas;
@@ -309,7 +261,6 @@ export class GameRenderer {
         startedAtMs: performance.now(),
         durationMs: 2200,
       };
-      this.playMapTransitionChime(nextMapId);
       this.currentMapName = nextMapName;
     }
     this.currentMapId = nextMapId;

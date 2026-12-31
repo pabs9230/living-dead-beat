@@ -5,6 +5,7 @@ import { InputHandler } from './input/inputHandler';
 import { AscensionScreen } from './ui/AscensionScreen';
 import { LobbyScreen } from './ui/LobbyScreen';
 import { Tutorial } from './ui/Tutorial';
+import { GameSounds } from './audio/GameSounds';
 import { TouchControls } from './ui/touchControls';
 import { DescribeEnhancements } from './domains/creeps/presentation';
 import { isTouchDevice, isViewportPortrait, readViewportSnapshot, type ViewportSnapshot } from './domains/controls/device';
@@ -707,9 +708,23 @@ function showGame(playerId: string, client: GameClient, initialState: GameState,
   });
   const tutorial = isTutorial ? new Tutorial(gameScreen, returnToCreepSelection) : null;
   if (tutorial) lobbyScreen.SetMinimized(true);
+  const sounds = new GameSounds(playerId);
+  const soundToggleBtn = document.getElementById('sound-toggle') as HTMLButtonElement;
+  const ShowSoundState = () => {
+    soundToggleBtn.textContent = sounds.IsMuted ? '♪ Sound OFF' : '♪ Sound ON';
+    soundToggleBtn.setAttribute('aria-pressed', String(!sounds.IsMuted));
+  };
+  soundToggleBtn.addEventListener('click', () => {
+    sounds.SetMuted(!sounds.IsMuted);
+    ShowSoundState();
+    soundToggleBtn.blur();
+  });
+  ShowSoundState();
+
   let hasSeenTouchHint = false;
   client.OnLobbyUpdate(({ lobby, rankingTop }) => {
     lobbyScreen.Update(lobby, playerId);
+    sounds.UpdateCountdown(lobby.countdownRemainingMs);
     updateRankingHud(rankingTop);
     if (hasSeenTouchHint || gameScreen.classList.contains('in-lobby')) return;
     hasSeenTouchHint = true;
@@ -719,6 +734,7 @@ function showGame(playerId: string, client: GameClient, initialState: GameState,
     const progress = cycles === 0 ? 'before clearing a map' : `after clearing ${cycles} ${cycles === 1 ? 'map' : 'maps'}`;
     gameOverResult.textContent = `Your team fell in ${mapName} ${progress}.`;
     gameOverOverlay.hidden = false;
+    sounds.Play('game_over');
   });
   document.getElementById('game-over-btn')?.addEventListener('click', () => { gameOverOverlay.hidden = true; });
 
@@ -743,6 +759,7 @@ function showGame(playerId: string, client: GameClient, initialState: GameState,
   client.onGameStateUpdate((state) => {
     latestState = state;
     renderer.updateState(state);
+    sounds.Update(state);
     updateSessionHud(state.session);
     if (minimapEnabled) drawMinimap(state);
     inputHandler.updateObstacles(state.obstacles);

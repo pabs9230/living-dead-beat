@@ -164,6 +164,12 @@ Defined by `StatusKind`: `bleed`, `golden_armor`, `cat_rage`, `petrify`, `slow`,
 - **Desktop:** WASD/arrows = move, LMB = basic attack, RMB = hidden ability, Space = dash, Q = special, E = ultimate, 1-3 = pick a card
 - **Mobile:** the left half is a joystick that appears under the thumb. On the right half, tap = attack the nearest enemy, hold = keep attacking, swipe = dash. Three buttons (hidden, special, ultimate): tap aims by itself, drag chooses the direction. All in `client/src/ui/touchControls.ts`
 
+### Audio (`client/src/audio/`)
+
+- `sounds.ts` — every effect as data (`SOUNDS`): layers of tones and filtered noise that `Mixer` plays with Web Audio. To change a sound, edit its numbers.
+- `ambiences.ts` — one background per `MapId`; TypeScript fails if one is missing. Recordings are in `recordings/`, with their licences in `CREDITS.md`.
+- `GameSounds.ts` — compares server snapshots and plays what changed, so the server knows nothing about sound.
+
 ### Tutorial
 
 `client/src/ui/Tutorial.ts` only runs from the `Tutorial` button of the main screen. It opens a private lobby for that player and returns to the main screen at the end. Each step ends when the server confirms the action. The texts follow the last input used, touch or keyboard and mouse.

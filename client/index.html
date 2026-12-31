@@ -96,6 +96,14 @@
       line-height: 1.05;
       text-align: center;
     }
+    #login-credits {
+      margin-top: 16px;
+      color: #b79aa4;
+      font-size: 0.75rem;
+      line-height: 1.8;
+      text-align: center;
+    }
+    #login-credits a { color: #ffc4d4; }
     #login-screen p {
       color: #ffa3b3;
       font-size: clamp(0.72rem, 1.75vh, 0.95rem);
@@ -1370,6 +1378,29 @@
       transform: translateX(-50%) translateY(0px);
     }
 
+    #sound-toggle {
+      position: absolute;
+      left: 20px;
+      bottom: 240px;
+      z-index: 26;
+      padding: 9px 16px;
+      border: 1px solid rgba(190, 214, 255, 0.5);
+      border-radius: 999px;
+      background: rgba(14, 16, 28, 0.9);
+      color: #e4edff;
+      font-family: 'Courier New', monospace;
+      font-size: 0.72rem;
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+    #game-screen.touch-ui-active #sound-toggle {
+      left: calc(50% + 78px);
+      bottom: auto;
+      top: calc(max(10px, env(safe-area-inset-top)) + 44px);
+    }
+    #game-screen.mobile-portrait #sound-toggle,
+    #game-screen.death-active #sound-toggle { display: none; }
+
     #pvp-toggle {
       position: absolute;
       right: 20px;
@@ -1766,6 +1797,13 @@
     </div>
     <button id="tutorial-btn" class="lobby-button" type="button">Tutorial</button>
     <div id="error-msg"></div>
+    <footer id="login-credits">
+      Sound recordings:
+      <a href="https://commons.wikimedia.org/wiki/File:Country_night_noise.ogg" target="_blank" rel="noopener">Country night noise</a> by hc,
+      <a href="https://commons.wikimedia.org/wiki/File:Rain_and_thunder_(1).ogg" target="_blank" rel="noopener">Rain and thunder</a> by ezwa,
+      <a href="https://commons.wikimedia.org/wiki/File:Church_bells_-_Leverkusen,_2007.oga" target="_blank" rel="noopener">Church bells</a> by natalie.
+      Public domain, from PDSounds.org.
+    </footer>
   </div>
 
   <div id="game-screen">
@@ -1781,6 +1819,7 @@
       <ul id="ranking-list" class="ranking-list"></ul>
     </div>
     <button id="pvp-toggle" class="hud-visibility-target" type="button" aria-pressed="false">☠ PVP OFF</button>
+    <button id="sound-toggle" class="hud-visibility-target" type="button">♪ Sound ON</button>
     <button id="hud-toggle" type="button" aria-pressed="true">Hide HUD</button>
     <button id="chat-toggle" class="hud-visibility-target" type="button">Chat</button>
     <div id="hud" class="hud-visibility-target">Players: <span id="player-count">0</span>/10</div>
