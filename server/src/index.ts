@@ -10,10 +10,12 @@ const HOST = process.env.WS_HOST || '0.0.0.0';
 const TICK_RATE = 20; // 20 FPS
 const TICK_INTERVAL = 1000 / TICK_RATE;
 const LOBBY_LIST_INTERVAL_MS = 1000;
+const HEARTBEAT_INTERVAL_MS = 10000;
 
 const httpServer = createServer();
 const wss = new WebSocketServer({ server: httpServer, maxPayload: 4096 });
 const clients = new Map<string, WebSocket>();
+const unansweredPings = new WeakSet<WebSocket>();
 const lobbies = new LobbyManager((playerId, event) => {
   const client = clients.get(playerId);
   if (client?.readyState === WebSocket.OPEN) client.send(JSON.stringify(event));
@@ -34,6 +36,8 @@ wss.on('connection', (ws: WebSocket) => {
     }
   });
 
+  ws.on('pong', () => unansweredPings.delete(ws));
+
   ws.on('close', () => {
     console.log(`Client disconnected: ${playerId}`);
     clients.delete(playerId);
@@ -47,6 +51,18 @@ wss.on('connection', (ws: WebSocket) => {
 
 setInterval(() => lobbies.Tick(), TICK_INTERVAL);
 setInterval(() => lobbies.SendList(clients.keys()), LOBBY_LIST_INTERVAL_MS);
+
+// A phone that loses its network never says goodbye, and its creep would stay in the match.
+setInterval(() => {
+  for (const ws of clients.values()) {
+    if (unansweredPings.has(ws)) {
+      ws.terminate();
+      continue;
+    }
+    unansweredPings.add(ws);
+    ws.ping();
+  }
+}, HEARTBEAT_INTERVAL_MS);
 
 httpServer.listen(PORT, HOST, () => {
   console.log(`Living Dead Beat server running on ${HOST}:${PORT}`);

@@ -14,6 +14,9 @@ type Preview = {
   wrapper: HTMLDivElement;
 };
 
+// Below this size the creeps shrink to stay inside their frame.
+const FULL_DRAWING_SIZE = 90;
+
 export class CreepsShowcase {
   private previews: Preview[] = [];
   private selectedDesign: CreepDesign | null = null;
@@ -235,10 +238,10 @@ export class CreepsShowcase {
       } else {
         top = (viewportHeight - popoverRect.height) / 2;
       }
-    } else if (fitsAbove) {
-      top = aboveTop;
     } else if (fitsBelow) {
       top = belowTop;
+    } else if (fitsAbove) {
+      top = aboveTop;
     } else {
       top = Math.max(margin, (viewportHeight - popoverRect.height) / 2);
     }
@@ -254,7 +257,7 @@ export class CreepsShowcase {
     const gap = Math.max(4, Math.min(10, Math.round(window.innerHeight * 0.01)));
     const maxSize = 200;
     const minSize = window.innerHeight < 520 ? 46 : 54;
-    const labelHeight = window.innerHeight < 560 ? 14 : 18;
+    const labelHeight = 20;
 
     let bestSize = minSize;
     let bestCols = count;
@@ -262,8 +265,8 @@ export class CreepsShowcase {
     // Evaluate all column counts and keep the biggest sprite size that fits both axes.
     for (let columns = 1; columns <= count; columns++) {
       const rows = Math.ceil(count / columns);
-      const widthBudget = Math.max(0, containerW - Math.max(0, (columns - 1) * gap) - 8);
-      const heightBudget = Math.max(0, containerH - Math.max(0, (rows - 1) * gap) - rows * labelHeight - 6);
+      const widthBudget = Math.max(0, containerW - Math.max(0, (columns - 1) * gap));
+      const heightBudget = Math.max(0, containerH - Math.max(0, (rows - 1) * gap) - rows * labelHeight);
       const sizeByWidth = Math.floor(widthBudget / columns);
       const sizeByHeight = Math.floor(heightBudget / rows);
       const size = Math.min(maxSize, sizeByWidth, sizeByHeight);
@@ -283,7 +286,8 @@ export class CreepsShowcase {
   private updateSizes() {
     const container = document.getElementById('creeps-showcase');
     if (!container || this.previews.length === 0) return;
-    const metrics = this.computeDisplaySize(container.clientWidth, container.clientHeight, this.previews.length);
+    const padding = parseFloat(getComputedStyle(container).paddingLeft) * 2;
+    const metrics = this.computeDisplaySize(container.clientWidth - padding, container.clientHeight - padding, this.previews.length);
     const displaySize = metrics.size;
 
     container.style.gap = `${metrics.gap}px`;
@@ -328,6 +332,8 @@ export class CreepsShowcase {
 
     ctx.save();
     ctx.translate(w/2, h*0.62);
+    const scale = Math.min(1, w / FULL_DRAWING_SIZE);
+    ctx.scale(scale, scale);
     const bob = Math.sin((time * 0.001) + idx * 0.56) * 6;
 
     // shadow

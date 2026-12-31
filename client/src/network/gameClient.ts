@@ -10,7 +10,9 @@ type LobbyListCallback = (event: LobbyListEvent) => void;
 type LobbyUpdateCallback = (event: LobbyUpdateEvent) => void;
 type LobbyErrorCallback = (reason: LobbyError) => void;
 type GameOverCallback = (event: GameOverEvent) => void;
-type ErrorCallback = () => void;
+type ConnectionLostCallback = () => void;
+
+const MAX_SILENT_SECONDS = 8;
 
 export class GameClient {
   private ws: WebSocket;
@@ -22,7 +24,9 @@ export class GameClient {
   private lobbyUpdateCb?: LobbyUpdateCallback;
   private lobbyErrorCb?: LobbyErrorCallback;
   private gameOverCb?: GameOverCallback;
-  private errorCb?: ErrorCallback;
+  private connectionLostCb?: ConnectionLostCallback;
+  private silentSeconds = 0;
+  private readonly silenceTimer: number;
 
   constructor(url: string) {
     this.ws = new WebSocket(url);
@@ -32,6 +36,7 @@ export class GameClient {
     });
 
     this.ws.addEventListener('message', (event: MessageEvent) => {
+      this.silentSeconds = 0;
       try {
         const msg = JSON.parse(event.data as string) as ServerToClientEvent;
         this.handleMessage(msg);
@@ -40,9 +45,17 @@ export class GameClient {
       }
     });
 
-    this.ws.addEventListener('error', () => {
-      this.errorCb?.();
-    });
+    this.ws.addEventListener('close', () => this.LoseConnection());
+    // The server always talks at least once per second, and a dropped network does not always close the socket.
+    this.silenceTimer = window.setInterval(() => {
+      if (++this.silentSeconds >= MAX_SILENT_SECONDS) this.LoseConnection();
+    }, 1000);
+  }
+
+  private LoseConnection(): void {
+    const NotifyLost = this.connectionLostCb;
+    this.disconnect();
+    NotifyLost?.();
   }
 
   private handleMessage(msg: ServerToClientEvent): void {
@@ -128,6 +141,8 @@ export class GameClient {
   }
 
   disconnect(): void {
+    window.clearInterval(this.silenceTimer);
+    this.connectionLostCb = undefined;
     this.ws.close();
   }
 
@@ -145,5 +160,5 @@ export class GameClient {
   OnLobbyUpdate(cb: LobbyUpdateCallback): void { this.lobbyUpdateCb = cb; }
   OnLobbyError(cb: LobbyErrorCallback): void { this.lobbyErrorCb = cb; }
   OnGameOver(cb: GameOverCallback): void { this.gameOverCb = cb; }
-  onError(cb: ErrorCallback): void { this.errorCb = cb; }
+  OnConnectionLost(cb: ConnectionLostCallback): void { this.connectionLostCb = cb; }
 }

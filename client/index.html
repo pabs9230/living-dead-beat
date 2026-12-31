@@ -117,13 +117,21 @@
       flex: 0 0 auto;
       min-height: auto;
       display: grid;
-      grid-template-columns: 1fr;
-      grid-template-rows: auto auto;
+      grid-template-columns: minmax(0, 1fr);
       gap: clamp(10px, 1.6vh, 16px);
-      align-items: stretch;
+      align-items: center;
     }
 
+    #login-form {
+      display: grid;
+      gap: 8px;
+      width: min(100%, 360px);
+      margin: 0 auto;
+    }
+    .login-row { display: flex; gap: 8px; }
+
     #login-side-column {
+      width: 100%;
       min-height: 0;
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -279,10 +287,10 @@
       flex-wrap: wrap;
       gap: clamp(4px, 0.95vh, 10px);
       align-items: flex-start;
-      align-content: flex-start;
+      align-content: center;
       justify-content: center;
       width: 100%;
-      min-height: clamp(220px, 36vh, 360px);
+      height: 190px;
       overflow: hidden;
       padding: clamp(8px, 1.2vh, 12px);
       border-radius: 12px;
@@ -451,20 +459,19 @@
       border: 2px solid rgba(140,0,16,0.9);
       color: #ffeaea;
       padding: clamp(8px, 1.1vh, 12px) clamp(12px, 1.9vw, 20px);
-      font-size: clamp(0.75rem, 1.6vh, 1.05rem);
+      font-size: 1rem;
       border-radius: 6px;
-      width: min(92vw, 320px);
+      width: 100%;
       text-align: center;
       outline: none;
       box-shadow: 0 6px 18px rgba(120,0,10,0.08) inset;
     }
     #nickname-input:focus { border-color: #ff4b6a; box-shadow: 0 0 12px rgba(255,80,110,0.12); }
 
-    #create-btn { background: linear-gradient(180deg,#cc0038,#8f001a); color:#fff; border:none; padding: clamp(8px, 1.1vh, 12px) clamp(18px, 4vw, 36px); font-size: clamp(0.76rem, 1.55vh, 1rem); border-radius:6px; cursor:pointer; letter-spacing:2px; box-shadow: 0 10px 30px rgba(160,0,30,0.18); }
+    #create-btn { flex: 1; min-height: 40px; background: linear-gradient(180deg,#cc0038,#8f001a); color:#fff; border:none; padding: clamp(8px, 1.1vh, 12px) clamp(18px, 4vw, 36px); font-size: clamp(0.76rem, 1.55vh, 1rem); border-radius:6px; cursor:pointer; letter-spacing:2px; box-shadow: 0 10px 30px rgba(160,0,30,0.18); }
     #create-btn:hover { transform: translateY(-1px); box-shadow: 0 14px 36px rgba(200,0,50,0.22); }
     #create-btn:disabled { background: #42000a; cursor:not-allowed; box-shadow:none; }
 
-    #join-row { display: flex; gap: 8px; width: min(92vw, 320px); }
     #code-input {
       flex: 1 1 0;
       min-width: 0;
@@ -498,7 +505,7 @@
     .lobby-button:focus-visible, #code-input:focus-visible { outline: 2px solid #ffd0da; outline-offset: 2px; }
     .lobby-button:disabled { opacity: 0.55; cursor: not-allowed; }
 
-    #error-msg { min-height:1.2em; color:#ff89a8; text-shadow:0 0 8px rgba(255,0,60,0.08); }
+    #error-msg { min-height:1.2em; text-align:center; color:#ff89a8; text-shadow:0 0 8px rgba(255,0,60,0.08); }
 
     /* Game Screen */
     #game-screen {
@@ -544,7 +551,8 @@
     #game-screen.death-active #death-overlay {
       display: flex;
     }
-    #game-over-overlay {
+    #game-over-overlay,
+    #connection-overlay {
       position: absolute;
       inset: 0;
       z-index: 45;
@@ -553,7 +561,8 @@
       justify-content: center;
       background: rgba(6, 0, 2, 0.86);
     }
-    #game-over-overlay[hidden] { display: none; }
+    #game-over-overlay[hidden],
+    #connection-overlay[hidden] { display: none; }
     #ghost-banner {
       display: none;
       position: absolute;
@@ -1565,7 +1574,6 @@
       #controls-hint { display: none; }
       #chat-container { left: 50%; transform: translateX(-50%); }
       #login-screen { padding: 20px; }
-      #nickname-input { padding: 14px 18px; font-size: 1.1rem; }
       #game-screen.touch-ui-active #chat-container {
         left: 50%;
         transform: translateX(-50%);
@@ -1635,22 +1643,9 @@
       #login-screen {
         min-height: min(98dvh, 560px);
       }
-      #login-stage {
-        grid-template-columns: 1fr;
-        grid-template-rows: auto auto;
-      }
-      #login-side-column {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-      }
-      #nickname-input {
-        padding: 10px 14px;
-        font-size: 0.95rem;
-        width: min(72vw, 320px);
-      }
-      #create-btn {
-        padding: 10px 22px;
-        font-size: 0.9rem;
-      }
+      #login-screen > p { display: none; }
+      #login-stage { grid-template-columns: minmax(230px, 300px) minmax(0, 1fr); }
+      #creeps-showcase { height: 224px; }
       .ascension-title { display: none; }
       .ascension-card { min-height: 0; padding: 8px 10px; }
       .ascension-description { font-size: 0.74rem; }
@@ -1668,20 +1663,12 @@
         min-height: min(96dvh, 980px);
         overflow: visible;
       }
-      #login-stage {
-        grid-template-columns: 1fr;
-        grid-template-rows: auto auto;
-        flex: 0 0 auto;
-      }
       #login-side-column {
         grid-template-columns: repeat(2, minmax(0, 1fr));
         grid-template-rows: none;
       }
       .login-card {
         min-height: 180px;
-      }
-      #creeps-showcase {
-        max-height: none;
       }
       .ranking-list {
         overflow: visible;
@@ -1711,18 +1698,13 @@
         width: 100%;
         text-align: center;
       }
-      #nickname-input,
-      #join-row,
-      #create-btn {
-        width: 100%;
-      }
+    }
+
+    @media (max-width: 640px) and (orientation: portrait) {
+      #creeps-showcase { height: 236px; }
     }
 
     @media (max-width: 520px) {
-      #creeps-showcase {
-        justify-content: center;
-        gap: 8px;
-      }
       .login-card {
         padding: 12px 10px;
       }
@@ -1743,60 +1725,64 @@
     <p>Enter a nickname and meet the creeps of Nihilia</p>
 
     <div id="login-stage">
-      <div id="creeps-showcase"></div>
-
-      <div id="login-side-column">
-        <section id="login-controls-card" class="login-card">
-          <div class="login-card-title">Controls</div>
-          <div class="login-control-group">
-            <h3>Keyboard + Mouse</h3>
-            <ul class="login-control-list">
-              <li><strong>WASD / Arrows</strong><span>Move through Nihilia</span></li>
-              <li><strong>Left Click</strong><span>Basic attack</span></li>
-              <li><strong>Right Click</strong><span>Hidden ability</span></li>
-              <li><strong>Space</strong><span>Dash</span></li>
-              <li><strong>Q / E</strong><span>Special and ultimate</span></li>
-              <li><strong>M</strong><span>Toggle the radar</span></li>
-              <li><strong>1 / 2 / 3</strong><span>Choose an ascension</span></li>
-            </ul>
-          </div>
-          <div class="login-control-group">
-            <h3>Touch</h3>
-            <ul class="login-control-list">
-              <li><strong>Left side</strong><span>Drag to move</span></li>
-              <li><strong>Right side</strong><span>Tap to attack, hold to keep attacking, swipe to dash</span></li>
-              <li><strong>Buttons</strong><span>Tap to cast at the nearest enemy, drag to aim</span></li>
-            </ul>
-          </div>
-        </section>
-
-        <section id="login-lobbies-card" class="login-card">
-          <div class="login-card-title">Cycle Status</div>
-          <ul id="login-lobby-list" class="ranking-list"></ul>
-        </section>
-
-        <section id="login-ranking-card" class="login-card">
-          <div class="login-card-title">Top Runs</div>
-          <div id="login-ranking-caption">Best cycle clears recorded on this server.</div>
-          <ul id="login-ranking-list" class="ranking-list">
-            <li class="empty">No runs recorded</li>
-          </ul>
-        </section>
+      <div id="login-form">
+        <input id="nickname-input" type="text" placeholder="Your nickname..." maxlength="20" autocomplete="off" />
+        <div class="login-row">
+          <button id="create-btn" type="button">Create a lobby</button>
+          <button id="tutorial-btn" class="lobby-button" type="button">Tutorial</button>
+        </div>
+        <div class="login-row">
+          <input id="code-input" type="text" placeholder="Lobby code" aria-label="Lobby code" maxlength="5" autocomplete="off" autocapitalize="characters" spellcheck="false" />
+          <button id="join-btn" class="lobby-button" type="button">Join</button>
+        </div>
+        <div id="error-msg" role="alert"></div>
       </div>
+      <div id="creeps-showcase"></div>
     </div>
 
     <div id="creep-controls" hidden>
       <div id="selected-creep-wrap" hidden>Creep: <span id="selected-creep"></span></div>
     </div>
 
-    <input id="nickname-input" type="text" placeholder="Your nickname..." maxlength="20" autocomplete="off" />
-    <button id="create-btn" type="button">Create a lobby</button>
-    <div id="join-row">
-      <input id="code-input" type="text" placeholder="Lobby code" aria-label="Lobby code" maxlength="5" autocomplete="off" autocapitalize="characters" spellcheck="false" />
-      <button id="join-btn" class="lobby-button" type="button">Join</button>
+    <div id="login-side-column">
+      <section id="login-controls-card" class="login-card">
+        <div class="login-card-title">Controls</div>
+        <div class="login-control-group">
+          <h3>Keyboard + Mouse</h3>
+          <ul class="login-control-list">
+            <li><strong>WASD / Arrows</strong><span>Move through Nihilia</span></li>
+            <li><strong>Left Click</strong><span>Basic attack</span></li>
+            <li><strong>Right Click</strong><span>Hidden ability</span></li>
+            <li><strong>Space</strong><span>Dash</span></li>
+            <li><strong>Q / E</strong><span>Special and ultimate</span></li>
+            <li><strong>M</strong><span>Toggle the radar</span></li>
+            <li><strong>1 / 2 / 3</strong><span>Choose an ascension</span></li>
+          </ul>
+        </div>
+        <div class="login-control-group">
+          <h3>Touch</h3>
+          <ul class="login-control-list">
+            <li><strong>Left side</strong><span>Drag to move</span></li>
+            <li><strong>Right side</strong><span>Tap to attack, hold to keep attacking, swipe to dash</span></li>
+            <li><strong>Buttons</strong><span>Tap to cast at the nearest enemy, drag to aim</span></li>
+          </ul>
+        </div>
+      </section>
+
+      <section id="login-lobbies-card" class="login-card">
+        <div class="login-card-title">Cycle Status</div>
+        <ul id="login-lobby-list" class="ranking-list"></ul>
+      </section>
+
+      <section id="login-ranking-card" class="login-card">
+        <div class="login-card-title">Top Runs</div>
+        <div id="login-ranking-caption">Best cycle clears recorded on this server.</div>
+        <ul id="login-ranking-list" class="ranking-list">
+          <li class="empty">No runs recorded</li>
+        </ul>
+      </section>
     </div>
-    <button id="tutorial-btn" class="lobby-button" type="button">Tutorial</button>
-    <div id="error-msg"></div>
+
     <footer id="login-credits">
       Sound recordings:
       <a href="https://commons.wikimedia.org/wiki/File:Country_night_noise.ogg" target="_blank" rel="noopener">Country night noise</a> by hc,
@@ -1916,6 +1902,16 @@
         <div id="game-over-result" class="death-sub"></div>
         <div class="death-actions">
           <button id="game-over-btn" class="death-btn" type="button">Back to the lobby</button>
+        </div>
+      </div>
+    </div>
+    <div id="connection-overlay" role="alertdialog" aria-labelledby="connection-title" hidden>
+      <div class="death-card">
+        <div id="connection-title" class="death-title">Connection lost</div>
+        <div class="death-sub">You are out of the match, but you can go back to your lobby.</div>
+        <div class="death-actions">
+          <button id="connection-rejoin-btn" class="death-btn" type="button">Rejoin the lobby</button>
+          <button id="connection-exit-btn" class="death-btn secondary" type="button">Exit</button>
         </div>
       </div>
     </div>

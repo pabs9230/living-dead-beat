@@ -45,6 +45,7 @@ const LOBBY_ERRORS: Record<LobbyError, string> = {
   lobby_full: 'That lobby is full.',
   server_full: 'Too many lobbies are open. Please try again later.',
 };
+const REJOIN_KEY = 'rejoin_request';
 const ABILITY_ORDER: AbilitySlot[] = ['basic', 'hidden', 'dodge', 'special', 'ultimate'];
 
 // The timeout keeps a stalled download or connection from trapping the player on the loading screen.
@@ -114,12 +115,31 @@ function setupMobileOrientationState(
   };
 }
 
+// The page reloads to rejoin, so the request waits in the session storage.
+function SaveRejoinRequest(request: LobbyRequest): void {
+  try {
+    sessionStorage.setItem(REJOIN_KEY, JSON.stringify(request));
+  } catch {
+    // Without storage the player joins again from the main screen.
+  }
+}
+
+function TakeRejoinRequest(): LobbyRequest | null {
+  try {
+    const saved = sessionStorage.getItem(REJOIN_KEY);
+    sessionStorage.removeItem(REJOIN_KEY);
+    return saved ? JSON.parse(saved) as LobbyRequest : null;
+  } catch {
+    return null;
+  }
+}
+
 function main(): void {
   const loginScreen = new LoginScreen({ soundtrackUrl: LOGIN_SOUNDTRACK_URL });
   let client: GameClient | null = null;
   let hasConnected = false;
   let joinRequested = false;
-  let pendingRequest: LobbyRequest | null = null;
+  let pendingRequest = TakeRejoinRequest();
 
   let markLobbyReady = () => {};
   const lobbyReady = new Promise<void>((resolve) => { markLobbyReady = resolve; });
@@ -162,7 +182,7 @@ function main(): void {
       pendingRequest = null;
     });
 
-    nextClient.onError(() => {
+    nextClient.OnConnectionLost(() => {
       if (client !== nextClient || joinRequested) return;
       hasConnected = false;
       loginScreen.setLoading(false);
@@ -209,6 +229,7 @@ function showGame(playerId: string, client: GameClient, initialState: GameState,
   const deathExitBtn = document.getElementById('death-exit-btn') as HTMLButtonElement | null;
   const gameOverOverlay = document.getElementById('game-over-overlay') as HTMLDivElement;
   const gameOverResult = document.getElementById('game-over-result') as HTMLDivElement;
+  const connectionOverlay = document.getElementById('connection-overlay') as HTMLDivElement;
   const isTouchGame = TouchControls.isTouchDevice();
   const minimapEnabled = Boolean(minimapCanvas);
   const mobileSimplifiedMinimap = isTouchGame;
@@ -722,7 +743,10 @@ function showGame(playerId: string, client: GameClient, initialState: GameState,
   ShowSoundState();
 
   let hasSeenTouchHint = false;
+  let rejoinRequest: LobbyRequest | null = null;
   client.OnLobbyUpdate(({ lobby, rankingTop }) => {
+    const self = lobby.members.find(({ id }) => id === playerId);
+    if (self) rejoinRequest = { nickname: self.nickname, creepDesign: self.design, code: lobby.code };
     lobbyScreen.Update(lobby, playerId);
     sounds.UpdateCountdown(lobby.countdownRemainingMs);
     updateRankingHud(rankingTop);
@@ -736,6 +760,21 @@ function showGame(playerId: string, client: GameClient, initialState: GameState,
     gameOverOverlay.hidden = false;
     sounds.Play('game_over');
   });
+  client.OnConnectionLost(() => {
+    inputHandler.setInputEnabled(false);
+    connectionOverlay.hidden = false;
+  });
+  document.getElementById('connection-rejoin-btn')?.addEventListener('click', () => {
+    if (rejoinRequest) SaveRejoinRequest(rejoinRequest);
+    window.location.reload();
+  });
+  document.getElementById('connection-exit-btn')?.addEventListener('click', returnToCreepSelection);
+  // Ghosts watch without touching, and a phone that sleeps drops the connection.
+  const KeepScreenOn = () => {
+    if (!document.hidden) void navigator.wakeLock?.request('screen').catch(() => undefined);
+  };
+  KeepScreenOn();
+  document.addEventListener('visibilitychange', KeepScreenOn);
   document.getElementById('game-over-btn')?.addEventListener('click', () => { gameOverOverlay.hidden = true; });
 
   const localPlayer = initialState.players[playerId];

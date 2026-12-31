@@ -53,6 +53,8 @@ The server broadcasts a filtered `GameState` snapshot every 50ms (20 FPS tick). 
 
 **Client** (`client/src/main.ts`): `requestAnimationFrame` render loop interpolates between server snapshots. Inputs are sent immediately (not locked to tick). Movement has a 50ms send throttle.
 
+**Lost connections:** the server pings every client and drops the ones that do not answer. `GameClient` reports a closed or silent socket, and the player gets a button that reloads the page and joins the same lobby again.
+
 ### Lobbies (`server/src/lobby/`)
 
 **Room with a Registry** pattern. `LobbyManager` is the registry: it finds lobbies by code or by player, lists the public ones and saves the runs. Each `Lobby` is isolated and owns up to two `GameStateManager`:
